@@ -10,6 +10,26 @@ import (
 	"syscall"
 )
 
+func wslYoluMu(string) bool { return false }
+
+func wslEvDizinleri() []string {
+	if !testModu {
+		return nil
+	}
+	t := strings.TrimSpace(os.Getenv("TOKEN_PANOSU_WSL_TEST_EV"))
+	if t == "" {
+		return nil
+	}
+	var cikti []string
+	for _, p := range strings.Split(t, string(os.PathListSeparator)) {
+		p = strings.TrimSpace(p)
+		if p != "" && klasorMu(p) {
+			cikti = append(cikti, p)
+		}
+	}
+	return cikti
+}
+
 func pencereBagla()            {}
 func gizliPencere(c *exec.Cmd) {}
 

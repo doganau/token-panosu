@@ -7,8 +7,8 @@ const (
 	sagGeminiAd    = ""
 )
 
-func geminiTopla(int64, int64, map[string]*digerDosyaKaydi, map[string]*digerDosyaKaydi, *digerSonuc, func(string, string, string)) []*digerDosyaKaydi {
-	return nil
+func geminiTopla(int64, int64, map[string]*digerDosyaKaydi, []*digerDosyaKaydi, map[string]*digerDosyaKaydi, *digerSonuc, func(string, string, string)) ([]*digerDosyaKaydi, []*digerDosyaKaydi) {
+	return nil, nil
 }
 
 func geminiSaglayiciKaydiMi(string, *digerDosyaKaydi) bool { return false }

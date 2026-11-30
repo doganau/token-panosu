@@ -5,6 +5,7 @@ package main
 import (
 	"io"
 	"os"
+	"runtime"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -99,7 +100,22 @@ func agyPtyCalistir(agyYol, calismaDizini string, sure time.Duration, hazir func
 		}
 	}
 
-	const extendedStartupInfoPresent = 0x00080000
+	const (
+		extendedStartupInfoPresent = 0x00080000
+		createUnicodeEnvironment   = 0x00000400
+	)
+	var ortamUTF16 []uint16
+	for _, kv := range agyOrtam() {
+		ortamUTF16 = append(ortamUTF16, utf16.Encode([]rune(kv))...)
+		ortamUTF16 = append(ortamUTF16, 0)
+	}
+	ortamUTF16 = append(ortamUTF16, 0)
+	var envPtr uintptr
+	dwFlags := uintptr(extendedStartupInfoPresent)
+	if len(ortamUTF16) > 1 {
+		envPtr = uintptr(unsafe.Pointer(&ortamUTF16[0]))
+		dwFlags |= createUnicodeEnvironment
+	}
 	var pi syscall.ProcessInformation
 	ok, _, _ := procCreateProcessW.Call(
 		0,
@@ -107,12 +123,13 @@ func agyPtyCalistir(agyYol, calismaDizini string, sure time.Duration, hazir func
 		0,
 		0,
 		0,
-		extendedStartupInfoPresent,
-		0,
+		dwFlags,
+		envPtr,
 		dirPtr,
 		uintptr(unsafe.Pointer(&siEx.StartupInfo)),
 		uintptr(unsafe.Pointer(&pi)),
 	)
+	runtime.KeepAlive(ortamUTF16)
 	if ok == 0 {
 		procClosePseudoConsole.Call(hpc)
 		_ = syscall.CloseHandle(inWrite)
@@ -152,7 +169,10 @@ func agyPtyCalistir(agyYol, calismaDizini string, sure time.Duration, hazir func
 			case <-bitti:
 			case <-time.After(600 * time.Millisecond):
 				_ = syscall.TerminateProcess(pi.Process, 0)
-				<-bitti
+				select {
+				case <-bitti:
+				case <-time.After(2 * time.Second):
+				}
 			}
 			temizle()
 			return

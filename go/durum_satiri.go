@@ -16,7 +16,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -25,7 +27,14 @@ const (
 	testClaudeDizin = "TOKEN_PANOSU_CLAUDE_DIZIN" // yalnızca test: ek Claude yapılandırma klasörü
 )
 
-func limitYolu() string { return filepath.Join(dizin, "limit.json") }
+func limitYolu() string      { return filepath.Join(dizin, "limit.json") }
+func limitDurumYolu() string { return filepath.Join(dizin, "limit_durum.json") }
+
+type claudeDurumLimitDosyasi struct {
+	T   int64                  `json:"t"`
+	Org string                 `json:"org,omitempty"`
+	R   map[string]json.Number `json:"r"`
+}
 
 func limitCikar(girdi []byte) map[string]json.Number {
 	d := json.NewDecoder(bytes.NewReader(girdi))
@@ -55,9 +64,65 @@ func limitEsit(a, b map[string]json.Number) bool {
 	return true
 }
 
-func limitOku() (limitDosyasi, bool) {
-	var l limitDosyasi
-	b, err := os.ReadFile(limitYolu())
+func limitResetSnOku(m map[string]json.Number, anahtar string) int64 {
+	v, ok := m[anahtar]
+	if !ok {
+		return 0
+	}
+	n, err := v.Int64()
+	if err != nil {
+		f, errF := v.Float64()
+		if errF != nil {
+			return 0
+		}
+		n = int64(f)
+	}
+	if n > 1_000_000_000_000 {
+		n /= 1000
+	}
+	if n <= 1_600_000_000 {
+		return 0
+	}
+	return n
+}
+
+// limitDurumTemizle: statusLine rate_limits verisinden yalnızca süresi dolmamış (resets_at > simdi)
+// yüzde pencerelerini ve geçerli haftalık sıfırlama zamanını süzerek eski/boşta oturum sızıntısını önler.
+func limitDurumTemizle(ham map[string]json.Number, simdi int64) map[string]json.Number {
+	if len(ham) == 0 {
+		return nil
+	}
+	cikti := map[string]json.Number{}
+	yuzdeEkle := func(k string) {
+		if v, ok := ham[k]; ok {
+			if f, err := v.Float64(); err == nil && f >= 0 && f <= 100 {
+				cikti[k] = v
+			}
+		}
+	}
+	for _, pencere := range []string{"seven_day", "five_hour", "seven_day_opus", "seven_day_sonnet", "seven_day_oauth_apps"} {
+		resK := pencere + ".resets_at"
+		pctK := pencere + ".used_percentage"
+		resSn := limitResetSnOku(ham, resK)
+		if resSn > 0 {
+			if simdi <= 0 || resSn > simdi {
+				cikti[resK] = json.Number(strconv.FormatInt(resSn, 10))
+				yuzdeEkle(pctK)
+			} else if pencere == "seven_day" {
+				// Pencere dolmuşsa bayat yüzdeyi alma, ama haftalık sıfırlama fazını koru
+				if r := sonrakiHaftaReset(resSn, simdi); r > 0 {
+					cikti[resK] = json.Number(strconv.FormatInt(r, 10))
+				}
+			}
+		}
+	}
+	yuzdeEkle("extra_usage.used_percentage")
+	return limitSinirla(cikti)
+}
+
+func limitDurumKayitOku() (claudeDurumLimitDosyasi, bool) {
+	var l claudeDurumLimitDosyasi
+	b, err := os.ReadFile(limitDurumYolu())
 	if err != nil || json.Unmarshal(b, &l) != nil || l.T <= 0 || len(l.R) == 0 {
 		return l, false
 	}
@@ -65,16 +130,70 @@ func limitOku() (limitDosyasi, bool) {
 	return l, len(l.R) > 0
 }
 
-func limitYaz(simdi int64, m map[string]json.Number) {
-	if eski, ok := limitOku(); ok && simdi-eski.T < limitYenileSn && simdi >= eski.T && limitEsit(eski.R, m) {
+func durumTranskriptTazeMi(girdi []byte, simdi int64) bool {
+	var o struct {
+		TranscriptPath string `json:"transcript_path"`
+	}
+	if json.Unmarshal(girdi, &o) != nil {
+		return true
+	}
+	tp := strings.TrimSpace(o.TranscriptPath)
+	if tp == "" {
+		return true
+	}
+	if !yerelYolMu(tp) {
+		return false
+	}
+	st, err := os.Stat(tp)
+	if err != nil {
+		return false
+	}
+	return simdi <= 0 || simdi-st.ModTime().Unix() <= 180
+}
+
+func limitDurumYaz(simdi int64, org string, m map[string]json.Number) {
+	limitDurumYazGirdi(simdi, org, m, true)
+}
+
+func limitDurumYazGirdi(simdi int64, org string, m map[string]json.Number, aktifMi bool) {
+	if len(m) == 0 {
 		return
 	}
-	b, err := json.Marshal(limitDosyasi{T: simdi, R: m})
+	org = strings.TrimSpace(org)
+	if eski, ok := limitDurumKayitOku(); ok && strings.EqualFold(eski.Org, org) {
+		if simdi-eski.T < limitYenileSn && simdi >= eski.T && limitEsit(eski.R, m) {
+			return
+		}
+		if !aktifMi {
+			eskiWr := limitResetSnOku(eski.R, "seven_day.resets_at")
+			yeniWr := limitResetSnOku(m, "seven_day.resets_at")
+			fark := eskiWr - yeniWr
+			if fark < 0 {
+				fark = -fark
+			}
+			ayniPencere := (eskiWr == 0 && yeniWr == 0) || (eskiWr > 0 && yeniWr > 0 && fark < 3600)
+			if ayniPencere {
+				if limitEsit(eski.R, m) {
+					return
+				}
+				if ev, okE := eski.R["seven_day.used_percentage"]; okE {
+					if yv, okY := m["seven_day.used_percentage"]; okY {
+						if ef, errE := ev.Float64(); errE == nil {
+							if yf, errY := yv.Float64(); errY == nil && yf < ef {
+								return
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	b, err := json.Marshal(claudeDurumLimitDosyasi{T: simdi, Org: org, R: m})
 	if err != nil {
 		return
 	}
 	_ = os.MkdirAll(dizin, 0o700)
-	_ = dosyaYaz(limitYolu(), b, 0o600)
+	_ = dosyaYaz(limitDurumYolu(), b, 0o600)
 }
 
 // Çağıran Claude yapılandırma klasörü: CLAUDE_CONFIG_DIR, yoksa ~/.claude
@@ -92,8 +211,12 @@ func durumSatiri() {
 	if !ok {
 		return
 	}
-	// Sürüm 17: durum satırından limit okunmaz (eski ya da yanlış değer gelebiliyordu); yalnızca önceki komut çalıştırılır.
-	// Durum satırı gönderimde ayarlardan geri alınır; bu kısım yalnızca geçiş anında çağrılırsa diye durur.
+	simdi := time.Now().Unix()
+	if ham := limitCikar(girdi); len(ham) > 0 {
+		if temiz := limitDurumTemizle(ham, simdi); len(temiz) > 0 {
+			limitDurumYazGirdi(simdi, claudeAktifOrgUUIDOku(), temiz, durumTranskriptTazeMi(girdi, simdi))
+		}
+	}
 	onceki := oncekiKomut(cagiranClaudeDizini())
 	if onceki == "" {
 		return
@@ -119,7 +242,7 @@ func ayarOnceki(m map[string]json.RawMessage) map[string]json.RawMessage {
 
 func ayarKuruldu(m map[string]json.RawMessage) []string {
 	var l []string
-	if r, ok := m["durum_satiri_kuruldu"]; ok {
+	if r, ok := m["durum_satiri_kuruldu_v2"]; ok {
 		_ = json.Unmarshal(r, &l)
 	}
 	return l
@@ -165,6 +288,9 @@ func claudeDizinleri() []string {
 	var liste []string
 	gorulen := map[string]bool{}
 	for _, d := range adaylar {
+		if wslYoluMu(d) || strings.Contains(filepath.ToSlash(d), "/local-agent-mode-sessions/") {
+			continue
+		}
 		if !klasorMu(d) {
 			continue
 		}
@@ -177,15 +303,33 @@ func claudeDizinleri() []string {
 	return liste
 }
 
-// Bir klasör için durum satırını kurar. Kaydedildiyse (kuruldu listesinde) ya da zaten bizimse dokunmaz.
+// Bir klasör için durum satırını kurar veya eski komut biçimini (ör. ters eğik çizgi) idempotent onarır.
 func durumSatiriKurDizin(d string) error {
 	yol := filepath.Join(d, "settings.json")
 	m, var_, err := ayarlarOku(yol)
 	if err != nil {
 		return err // bozuk ya da okunamıyor: dokunma, kaydetme (sonra yeniden denenir)
 	}
+	exe, err := filepath.Abs(ikiliYolu())
+	if err != nil {
+		return err
+	}
+	hedefKomut := komutTirnakla(exe) + " " + durumAnahtar
 	ham := ayarHam()
 	if sl, ok := m["statusLine"]; ok && strings.Contains(string(sl), durumAnahtar) {
+		var o map[string]any
+		if json.Unmarshal(sl, &o) == nil {
+			if mevcutKomut, _ := o["command"].(string); mevcutKomut != hedefKomut {
+				o["type"] = "command"
+				o["command"] = hedefKomut
+				if yb, errM := json.Marshal(o); errM == nil {
+					m["statusLine"] = yb
+					if errW := ayarlarYaz(yol, m); errW != nil {
+						return errW
+					}
+				}
+			}
+		}
 		return kuruldaIsaretle(ham, d)
 	}
 	onceki := ayarOnceki(ham)
@@ -208,11 +352,7 @@ func durumSatiriKurDizin(d string) error {
 			return err
 		}
 	}
-	exe, err := filepath.Abs(ikiliYolu())
-	if err != nil {
-		return err
-	}
-	yeni := map[string]any{"type": "command", "command": komutTirnakla(exe) + " " + durumAnahtar}
+	yeni := map[string]any{"type": "command", "command": hedefKomut}
 	if sl, ok := m["statusLine"]; ok {
 		var o map[string]json.RawMessage
 		if json.Unmarshal(sl, &o) == nil {
@@ -236,26 +376,20 @@ func kuruldaIsaretle(ham map[string]json.RawMessage, d string) error {
 	}
 	l = append(l, d)
 	b, _ := json.Marshal(l)
-	ham["durum_satiri_kuruldu"] = b
+	ham["durum_satiri_kuruldu_v2"] = b
 	return ayarHamYaz(ham)
 }
 
-// kur sırasında ve gonder başında: kaydı olmayan klasörlere kurar. Hata gönderimi bozmaz.
+// kur sırasında ve gonder başında: tüm geçerli klasörlere kurar ve varsa eski komutu onarır. Hata gönderimi bozmaz.
 func durumSatiriKur() {
 	defer func() {
 		if r := recover(); r != nil {
 			logYaz("durum satırı kurulumu çöktü: %v", r)
 		}
 	}()
-	kayitli := ayarKuruldu(ayarHam())
 	for _, d := range claudeDizinleri() {
-		if listedeVar(kayitli, d) {
-			continue
-		}
 		if err := durumSatiriKurDizin(d); err != nil {
 			logYaz("durum satırı kurulamadı (%s): %v", filepath.Base(d), err)
-		} else {
-			logYaz("durum satırı kuruldu: %s", filepath.Base(d))
 		}
 	}
 }
@@ -265,7 +399,17 @@ func durumSatiriKaldir() {
 	defer func() { _ = recover() }()
 	ham := ayarHam()
 	onceki := ayarOnceki(ham)
-	for _, d := range ayarKuruldu(ham) {
+	var eskiler []string
+	if r, ok := ham["durum_satiri_kuruldu"]; ok {
+		_ = json.Unmarshal(r, &eskiler)
+	}
+	tum := append(append([]string(nil), ayarKuruldu(ham)...), eskiler...)
+	gorulen := map[string]bool{}
+	for _, d := range tum {
+		if d == "" || gorulen[d] {
+			continue
+		}
+		gorulen[d] = true
 		yol := filepath.Join(d, "settings.json")
 		m, _, err := ayarlarOku(yol)
 		if err != nil {
@@ -281,5 +425,9 @@ func durumSatiriKaldir() {
 			delete(m, "statusLine")
 		}
 		_ = ayarlarYaz(yol, m)
+	}
+	if _, var_ := ham["durum_satiri_kuruldu_v2"]; var_ {
+		delete(ham, "durum_satiri_kuruldu_v2")
+		_ = ayarHamYaz(ham)
 	}
 }

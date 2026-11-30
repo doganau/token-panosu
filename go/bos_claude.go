@@ -16,10 +16,11 @@ func topla(int64) sonuc {
 }
 
 func limitBirlesik(int64) (limitDosyasi, bool)      { return limitDosyasi{}, false }
+func limitDurumYolu() string                        { return "" }
+func durumSatiriKur()                               {}
 func durumSatiriKaldir()                            {}
 func uyariKur()                                     {}
 func uyariKaldir()                                  {}
-func asimIsle(*asimDurumu, int64)                   {}
 func claudeEkBilgi() (string, string, string)       { return "", "", "" }
 func claudeHaftaSifirlamaEkle(int64, map[string]int64) {}
 func claudeOzelAltKomut(string) bool                { return false }

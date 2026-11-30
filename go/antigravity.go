@@ -1123,7 +1123,7 @@ func agySatirIsle(d *digerDosyaKaydi, satir []byte, sinir int64, ilkDbModel stri
 }
 
 // antigravityTopla: tüm Antigravity konuşma dökümlerini tarar; değişmeyen dosyalar önbellekten gelir.
-func antigravityTopla(onb, yeniOnb map[string]*digerDosyaKaydi, sinir int64) (dosyalar []*digerDosyaKaydi, okunan int, kuculen, engel bool) {
+func antigravityTopla(simdi int64, onb, yeniOnb map[string]*digerDosyaKaydi, sinir int64) (dosyalar []*digerDosyaKaydi, okunan int, kuculen, engel, geriAlinan bool) {
 	ev := evDizini()
 	for _, ad := range []string{"antigravity", "antigravity-ide", "antigravity-cli"} {
 		if yolEngelMi(filepath.Join(ev, ".gemini", ad)) || yolEngelMi(filepath.Join(ev, ".gemini", ad, "brain")) {
@@ -1164,12 +1164,10 @@ func antigravityTopla(onb, yeniOnb map[string]*digerDosyaKaydi, sinir int64) (do
 			if err != nil || !st.Mode().IsRegular() {
 				continue
 			}
-			if float64(st.ModTime().UnixNano())/1e9 < float64(sinir) {
-				continue
-			}
 			if _, var_ := yeniOnb[yol]; var_ {
 				continue
 			}
+			mtNano := st.ModTime().UnixNano()
 			eski := onb[yol]
 			var eskiTok int64
 			if eski != nil {
@@ -1179,11 +1177,20 @@ func antigravityTopla(onb, yeniOnb map[string]*digerDosyaKaydi, sinir int64) (do
 					}
 				}
 			}
+			if float64(mtNano)/1e9 < float64(sinir) {
+				if eski == nil || eskiTok == 0 {
+					continue
+				}
+				if mtNano < eski.Mtime-60*1e9 {
+					geriAlinan = true
+				}
+			}
 			d, okundu := agyDosyaOku(yol, kokAd+"/"+e.Name(), st, eski, sinir)
 			if d == nil {
 				continue
 			}
 			if okundu {
+				d.Goruldu = simdi
 				okunan++
 			}
 			var yeniTok int64
@@ -1192,18 +1199,19 @@ func antigravityTopla(onb, yeniOnb map[string]*digerDosyaKaydi, sinir int64) (do
 					yeniTok += k.In + k.Out + k.W5 + k.Cr
 				}
 			}
-			if eskiTok-yeniTok >= 1000 {
+			if eskiTok-yeniTok >= 25_000 {
 				kuculen = true
 			}
 			yeniOnb[yol] = d
 			dosyalar = append(dosyalar, d)
 		}
 	}
-	return dosyalar, okunan, kuculen, engel
+	return dosyalar, okunan, kuculen, engel, geriAlinan
 }
 
 func agyTopla(onb, yeniOnb map[string]*digerDosyaKaydi, sinir int64) ([]*digerDosyaKaydi, int, bool, bool) {
-	return antigravityTopla(onb, yeniOnb, sinir)
+	d, o, k, e, _ := antigravityTopla(time.Now().Unix(), onb, yeniOnb, sinir)
+	return d, o, k, e
 }
 
 // ---------- saf Go SQLite3 yardımcı kod çözücüler ve state.vscdb ItemTable okuyucu ----------
@@ -1524,9 +1532,14 @@ func agyKotaBilgisiCoz(b []byte) (kalanOran float64, resetSn int64, gecerli bool
 }
 
 func agyUserStatusCoz(disB64 []byte, mtSn, simdi int64) (eposta string, limitR map[string]string, limitVar bool, haftaReset int64) {
+	ep, lr, lv, hr, _ := agyUserStatusCozZamanli(disB64, mtSn, simdi)
+	return ep, lr, lv, hr
+}
+
+func agyUserStatusCozZamanli(disB64 []byte, mtSn, simdi int64) (eposta string, limitR map[string]string, limitVar bool, haftaReset int64, sonKotaResetSn int64) {
 	disPB, ok := b64TemizCoz(disB64)
 	if !ok {
-		return "", nil, false, 0
+		return "", nil, false, 0, 0
 	}
 	var icB64 string
 	for b := disPB; len(b) > 0; {
@@ -1557,11 +1570,11 @@ func agyUserStatusCoz(disB64 []byte, mtSn, simdi int64) (eposta string, limitR m
 		b = b[n:]
 	}
 	if icB64 == "" {
-		return "", nil, false, 0
+		return "", nil, false, 0, 0
 	}
 	icPB, ok := b64TemizCoz([]byte(icB64))
 	if !ok {
-		return "", nil, false, 0
+		return "", nil, false, 0, 0
 	}
 
 	var gemW, gem5, ucpW, ucp5, genelW, genel5 agyKovaDegeri
@@ -1601,6 +1614,9 @@ func agyUserStatusCoz(disB64 []byte, mtSn, simdi int64) (eposta string, limitR m
 					}
 					if len(kotaHam) > 0 {
 						kalan, resetSn, gecerli := agyKotaBilgisiCoz(kotaHam)
+						if gecerli && resetSn > sonKotaResetSn {
+							sonKotaResetSn = resetSn
+						}
 						if gecerli && resetSn > mtSn {
 							sure := resetSn - mtSn
 							geminiMi := strings.Contains(etiket, "gemini")
@@ -1693,7 +1709,7 @@ func agyUserStatusCoz(disB64 []byte, mtSn, simdi int64) (eposta string, limitR m
 		rm["agy_claude_5h.used_percentage"] = strconv.FormatFloat(ucp5.pct, 'f', -1, 64)
 		rm["agy_claude_5h.resets_at"] = strconv.FormatInt(ucp5.reset, 10)
 	}
-	return eposta, rm, len(rm) > 0, haftaReset
+	return eposta, rm, len(rm) > 0, haftaReset, sonKotaResetSn
 }
 
 type agyDurumAdayi struct {
@@ -1771,9 +1787,13 @@ func agyDurumAdaylariOku(simdi int64) []agyDurumAdayi {
 			if simdi > 0 && mtSn > simdi {
 				mtSn = simdi
 			}
-			eposta, lr, lvar, hReset := agyUserStatusCoz(deger, mtSn, simdi)
+			eposta, lr, lvar, hReset, sonKotaReset := agyUserStatusCozZamanli(deger, mtSn, simdi)
 			if eposta != "" || lvar || hReset > 0 {
-				aday := agyDurumAdayi{eposta: eposta, mtNano: mtNano, haftaReset: hReset}
+				adayMt := mtNano
+				if !lvar && sonKotaReset > 0 && sonKotaReset*1e9 < adayMt {
+					adayMt = sonKotaReset * 1e9
+				}
+				aday := agyDurumAdayi{eposta: eposta, mtNano: adayMt, haftaReset: hReset}
 				if lvar {
 					aday.limitT = mtSn
 					aday.limitR = lr

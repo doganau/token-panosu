@@ -581,20 +581,11 @@ func agyIkiliBul() string {
 	ikiliAd := "agy"
 	if runtime.GOOS == "windows" {
 		ikiliAd = "agy.exe"
-	}
-	// PATH dizinlerini yerelYolMu süzgecinden geçirerek tara (exec.LookPath /home autofs yollarına dokunmasın)
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		dir = strings.TrimSpace(dir)
-		if dir == "" || !yerelYolMu(dir) {
-			continue
-		}
-		adaylar = append(adaylar, filepath.Join(dir, ikiliAd))
-	}
-	if runtime.GOOS == "windows" {
 		if la := os.Getenv("LOCALAPPDATA"); la != "" {
 			adaylar = append(adaylar,
 				filepath.Join(la, "agy", "bin", "agy.exe"),
 				filepath.Join(la, "Programs", "Antigravity", "bin", "agy.exe"),
+				filepath.Join(la, "Programs", "Antigravity", "resources", "app", "bin", "agy.exe"),
 				filepath.Join(la, "Programs", "Antigravity", "agy.exe"),
 				filepath.Join(la, "antigravity-cli", "bin", "agy.exe"),
 			)
@@ -610,6 +601,14 @@ func agyIkiliBul() string {
 			"/usr/local/bin/agy",
 			"/usr/bin/agy",
 		)
+	}
+	// PATH dizinlerini sabit güvenilir yollardan sonra, göreli dizinleri ve ağ yollarını eleyerek tara
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || !filepath.IsAbs(dir) || !yerelYolMu(dir) {
+			continue
+		}
+		adaylar = append(adaylar, filepath.Join(dir, ikiliAd))
 	}
 	for _, y := range adaylar {
 		if y == "" || !yerelYolMu(y) {

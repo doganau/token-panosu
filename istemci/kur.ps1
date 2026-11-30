@@ -8,15 +8,27 @@ $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Adres = $Adres.TrimEnd("/")
+if ($Adres -notmatch "^https://" -and $Adres -notmatch "^http://(localhost|127\.0\.0\.1)(:\d+)?$") {
+  throw "Sunucu adresi https:// ile baslamali: $Adres"
+}
+if ($Kod -and $Kod.Trim() -ne "" -and $Kod.Trim() -notmatch "^[A-Za-z0-9-]{4,32}$") {
+  throw "Gecersiz eslesme kodu bicimi."
+}
 $Mimari = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64" -or $env:PROCESSOR_ARCHITEW6432 -eq "ARM64") { "arm64" } else { "amd64" }
 $TemelAd = "token-panosu-windows-$Mimari.exe"
 
 $Dizin = Join-Path $env:USERPROFILE ".token-panosu"
 New-Item -ItemType Directory -Force -Path $Dizin | Out-Null
+try {
+  $KullaniciSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  if ($KullaniciSid) {
+    & icacls $Dizin /inheritance:r /grant:r "*${KullaniciSid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+  }
+} catch {}
 $AyarDosya = Join-Path $Dizin "ayar.json"
 $Exe = Join-Path $Dizin "token-panosu.exe"
 $EskiExe = Join-Path $Dizin "token-panosu.exe.eski"
-$Gecici = Join-Path $Dizin ".indiriliyor.exe"
+$Gecici = Join-Path $Dizin (".indiriliyor-" + [guid]::NewGuid().ToString("N") + ".exe")
 
 $Paket = ""
 if ($Kod -and $Kod.Trim() -ne "") {
@@ -44,7 +56,7 @@ if ($Paket -match "^(c|g|m|cg|cm|gm)$") {
 Write-Host "Indiriliyor: $Ad"
 if ($Ad -ne $TemelAd) {
   try {
-    Invoke-WebRequest -UseBasicParsing -Uri "$Adres/indir/$Ad" -OutFile $Gecici
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "$Adres/indir/$Ad" -OutFile $Gecici
   } catch {
     $HttpKod = 0
     try { $HttpKod = [int]$_.Exception.Response.StatusCode } catch {}
@@ -52,18 +64,20 @@ if ($Ad -ne $TemelAd) {
       if (Test-Path -LiteralPath $Gecici) { Remove-Item -Force -LiteralPath $Gecici -ErrorAction SilentlyContinue }
       $Ad = $TemelAd
       Write-Host "Indiriliyor: $Ad"
-      Invoke-WebRequest -UseBasicParsing -Uri "$Adres/indir/$Ad" -OutFile $Gecici
+      Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "$Adres/indir/$Ad" -OutFile $Gecici
     } else {
       throw
     }
   }
 } else {
-  Invoke-WebRequest -UseBasicParsing -Uri "$Adres/indir/$Ad" -OutFile $Gecici
+  Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "$Adres/indir/$Ad" -OutFile $Gecici
 }
 
-$Beklenen = ((Invoke-WebRequest -UseBasicParsing -Uri "$Adres/indir/$Ad.sha256.txt").Content | Out-String).Trim().ToLower()
+$YanitSha = Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri "$Adres/indir/$Ad.sha256.txt"
+$HamSha = if ($YanitSha.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($YanitSha.Content) } else { [string]$YanitSha.Content }
+$Beklenen = $HamSha.Trim().ToLower()
 $Bulunan = (Get-FileHash -Algorithm SHA256 -LiteralPath $Gecici).Hash.ToLower()
-if (-not $Beklenen -or $Beklenen -ne $Bulunan) {
+if ($Beklenen -notmatch "^[0-9a-f]{64}$" -or $Beklenen -ne $Bulunan) {
   Remove-Item -Force -LiteralPath $Gecici -ErrorAction SilentlyContinue
   throw "Indirilen dosya dogrulanamadi, kurulum durduruldu."
 }

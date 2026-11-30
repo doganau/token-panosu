@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"io/fs"
 	"os"
@@ -54,10 +55,13 @@ type sonuc struct {
 	dilimler       []Dilim
 	bulgular       []Bulgu
 	okunan         int
+	onbellekYeni   bool
 	sure           time.Duration
 	devir          map[string]string // bu turda taranan dosyalardan kökü kendisinden farklı olan sid -> kök (en çok 200)
 	limitT         int64             // govdeye eklenen limit bilgisinin zamani (0: eklenmedi)
+	limitOzet      string            // govdeye eklenen limit okumasının <t>|<özet> parmak izi
 	limitSaglayici map[string]int64  // diger saglayicilar icin eklenen limit zamanlari
+	saglayiciToken map[string]int64  // yerel sağlayıcı başına aktif pencere toplam tokenları
 }
 
 type sayac struct{ in, out, w5, w1, cr, msg int64 }
@@ -68,11 +72,20 @@ type grupAnahtari struct {
 	sid   string
 }
 
+type saglayiciAsim struct {
+	W  []float64 `json:"w,omitempty"`
+	F  []float64 `json:"f,omitempty"`
+	Wk int64     `json:"wk,omitempty"`
+}
+
 type asimDurumu struct {
-	Ad string    `json:"ad"`          // üye ya da bilgisayar adı
-	W  []float64 `json:"w,omitempty"` // haftalık: [kullandığı %, hakkı %]
-	F  []float64 `json:"f,omitempty"` // Fable: [kullandığı %, hakkı %]
-	T  int64     `json:"t,omitempty"` // yerelde: son güncelleme
+	Ad           string                   `json:"ad"`                    // üye ya da bilgisayar adı
+	Mod          string                   `json:"mod,omitempty"`         // "kullandikca" | "tek" | "kapali"
+	W            []float64                `json:"w,omitempty"`           // Claude haftalık: [kullandığı %, hakkı %]
+	F            []float64                `json:"f,omitempty"`           // Claude Fable: [kullandığı %, hakkı %]
+	Wk           int64                    `json:"wk,omitempty"`          // haftalık pencere anahtarı
+	Saglayicilar map[string]saglayiciAsim `json:"saglayicilar,omitempty"` // claude, gemini, chatgpt
+	T            int64                    `json:"t,omitempty"`           // yerelde: son güncelleme
 }
 
 // ---------- paket ve hedef kimliği yardımcıları ----------
@@ -116,16 +129,46 @@ func paketTemizle(p string) string {
 
 func izinliSaglayicilar() []string {
 	var liste []string
-	if sagClaudeEtkin && sagClaudeAd != "" {
+	if etkinPaketteVar('c') && sagClaudeAd != "" {
 		liste = append(liste, sagClaudeAd)
 	}
-	if sagChatgptEtkin && sagChatgptAd != "" {
+	if etkinPaketteVar('g') && sagChatgptAd != "" {
 		liste = append(liste, sagChatgptAd)
 	}
-	if sagGeminiEtkin && sagGeminiAd != "" {
+	if etkinPaketteVar('m') && sagGeminiAd != "" {
 		liste = append(liste, sagGeminiAd)
 	}
 	return liste
+}
+
+// etkinPaketteVar: derleme anında etkin olan bir sağlayıcının çalışma zamanında da
+// (ayar.json -> hedef_paket daraltması varsa ona göre) izinli olup olmadığını döndürür.
+func etkinPaketteVar(kod byte) bool {
+	var derli bool
+	switch kod {
+	case 'c':
+		derli = sagClaudeEtkin
+	case 'g':
+		derli = sagChatgptEtkin
+	case 'm':
+		derli = sagGeminiEtkin
+	default:
+		return false
+	}
+	if !derli {
+		return false
+	}
+	if b, err := os.ReadFile(ayarYolu()); err == nil {
+		var a struct {
+			HedefPaket string `json:"hedef_paket"`
+		}
+		if json.Unmarshal(b, &a) == nil {
+			if hp := paketTemizle(a.HedefPaket); hp != "" {
+				return strings.IndexByte(hp, kod) >= 0
+			}
+		}
+	}
+	return true
 }
 
 func hedefAdiPaket(p string) string {
@@ -162,6 +205,14 @@ func gercekYol(p string) string {
 	return p
 }
 
+func yolEsitMi(a, b string) bool {
+	ga, gb := gercekYol(a), gercekYol(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ga, gb)
+	}
+	return ga == gb
+}
+
 func klasorMu(p string) bool {
 	if p == "" || !yerelYolMu(p) {
 		return false
@@ -196,26 +247,38 @@ func yolEngelMi(p string) bool {
 
 // dosyaEngelMi: var olan bir kayıt dosyasının okuma izni kapatılmışsa ya da normal dosya yerine
 // /dev/null vb. özel bir hedefe yönlendirilmişse true döner; dosya hiç yoksa veya ağ yolundaysa false döner.
+// Windows NTFS'te silinmekte/taşınmakta olan dosyalar (DELETE_PENDING) anlık olarak ErrPermission
+// döndürebildiği için kısa bir bekleme sonrası yeniden doğrulanır.
 func dosyaEngelMi(p string) bool {
-	if p == "" || !yerelYolMu(p) {
-		return false
+	kontrol := func() (engel bool, geciciIzin bool) {
+		if p == "" || !yerelYolMu(p) {
+			return false, false
+		}
+		if _, err := os.Lstat(p); err != nil {
+			return false, false
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			iz := errors.Is(err, fs.ErrPermission)
+			return iz, iz
+		}
+		if !st.Mode().IsRegular() {
+			return true, false
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			iz := errors.Is(err, fs.ErrPermission)
+			return iz, iz
+		}
+		_ = f.Close()
+		return false, false
 	}
-	if _, err := os.Lstat(p); err != nil {
-		return false
+	engel, geciciIzin := kontrol()
+	if engel && geciciIzin && runtime.GOOS == "windows" {
+		time.Sleep(40 * time.Millisecond)
+		engel, _ = kontrol()
 	}
-	st, err := os.Stat(p)
-	if err != nil {
-		return errors.Is(err, fs.ErrPermission)
-	}
-	if !st.Mode().IsRegular() {
-		return true
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		return errors.Is(err, fs.ErrPermission)
-	}
-	_ = f.Close()
-	return false
+	return engel
 }
 
 // Okunmuş kısmın başındaki ve sonundaki (en çok) 256 baytın özeti: dosya yalnızca büyüdüyse aynı kalır
@@ -289,8 +352,57 @@ func sonLimitT() int64 {
 	if err != nil {
 		return 0
 	}
-	n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	s := strings.TrimSpace(string(b))
+	if i := strings.IndexByte(s, '|'); i >= 0 {
+		s = s[:i]
+	}
+	n, _ := strconv.ParseInt(s, 10, 64)
 	return n
+}
+
+func limitOzetHesapla(l limitDosyasi) string {
+	anahtarlar := make([]string, 0, len(l.R))
+	for k := range l.R {
+		anahtarlar = append(anahtarlar, k)
+	}
+	sort.Strings(anahtarlar)
+	h := fnv.New64a()
+	for _, k := range anahtarlar {
+		h.Write([]byte(k))
+		h.Write([]byte{'='})
+		h.Write([]byte(l.R[k].String()))
+		h.Write([]byte{'\n'})
+	}
+	return fmt.Sprintf("%d|%016x", l.T, h.Sum64())
+}
+
+func sonLimitDegistiMi(l limitDosyasi) bool {
+	if l.T <= 0 || len(l.R) == 0 {
+		return false
+	}
+	b, err := os.ReadFile(sonLimitYolu())
+	if err != nil {
+		return true
+	}
+	mevcut := strings.TrimSpace(string(b))
+	if mevcut == "" {
+		return true
+	}
+	if strings.Contains(mevcut, "|") {
+		return limitOzetHesapla(l) != mevcut
+	}
+	eskiT, errP := strconv.ParseInt(mevcut, 10, 64)
+	if errP != nil {
+		return true
+	}
+	return l.T != eskiT || strings.TrimSpace(string(l.R["kaynak_app"])) != ""
+}
+
+func sonLimitKaydet(ozet string) {
+	if ozet == "" {
+		return
+	}
+	_ = dosyaYaz(sonLimitYolu(), []byte(ozet), 0o600)
 }
 
 func sonLimitSaglayiciYolu(saglayici string) string {
@@ -422,7 +534,8 @@ func hamBos(r json.RawMessage) bool {
 
 func komutTirnakla(yol string) string {
 	if runtime.GOOS == "windows" {
-		return `"` + yol + `"`
+		temiz := strings.ReplaceAll(filepath.ToSlash(yol), `"`, `\"`)
+		return `"` + temiz + `"`
 	}
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(yol) + `"`
 }
@@ -449,11 +562,19 @@ func ayarlarYaz(yol string, m map[string]json.RawMessage) error {
 	if !yerelYolMu(yol) {
 		return os.ErrPermission
 	}
+	hedef := yol
+	if fi, err := os.Lstat(yol); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		cozulen, errE := filepath.EvalSymlinks(yol)
+		if errE != nil || !yerelYolMu(cozulen) {
+			return os.ErrPermission
+		}
+		hedef = cozulen
+	}
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
-	return dosyaYaz(yol, append(b, '\n'), 0o600)
+	return dosyaYaz(hedef, append(b, '\n'), 0o600)
 }
 
 // ---------- ek sağlayıcı önbelleği ve ortak toplayıcı ----------
@@ -475,6 +596,7 @@ type digerDosyaKaydi struct {
 	Saglayici string
 	Boyut     int64
 	Mtime     int64
+	Goruldu   int64
 	DbMtime   int64
 	Sid       string
 	HesapHam  string
@@ -490,33 +612,49 @@ type digerDosyaKaydi struct {
 type digerOnbellek struct {
 	Bicim    int
 	Dosyalar map[string]*digerDosyaKaydi
+	Korunan  []*digerDosyaKaydi // henüz sunucuya gönderilmeden silinen dosyaların kurtarılmış kayıtları
 }
 
-func digerOnbellekOku() *digerOnbellek {
+func digerOnbellekYukleDurumlu() (*digerOnbellek, bool) {
 	o := &digerOnbellek{Bicim: digerOnbellekBicimi, Dosyalar: map[string]*digerDosyaKaydi{}}
 	f, err := os.Open(digerOnbellekDosya())
 	if err != nil {
-		return o
+		return o, true
 	}
 	defer f.Close()
 	var y digerOnbellek
 	if gob.NewDecoder(bufio.NewReader(f)).Decode(&y) != nil || y.Bicim != digerOnbellekBicimi || y.Dosyalar == nil {
-		return o
+		return o, true
 	}
-	// Yalnızca bu ikilide derlenmiş sağlayıcılara ait önbellek girdilerini koru
+	// Yalnızca bu ikilide ve etkin pakette izinli sağlayıcılara ait önbellek girdilerini koru
 	suzulen := make(map[string]*digerDosyaKaydi, len(y.Dosyalar))
 	for yol, d := range y.Dosyalar {
 		if d == nil {
 			continue
 		}
-		if sagChatgptEtkin && chatgptSaglayiciKaydiMi(yol, d) {
+		if etkinPaketteVar('g') && chatgptSaglayiciKaydiMi(yol, d) {
 			suzulen[yol] = d
-		} else if sagGeminiEtkin && geminiSaglayiciKaydiMi(yol, d) {
+		} else if etkinPaketteVar('m') && geminiSaglayiciKaydiMi(yol, d) {
 			suzulen[yol] = d
 		}
 	}
 	y.Dosyalar = suzulen
-	return &y
+	var suzulenKorunan []*digerDosyaKaydi
+	for _, d := range y.Korunan {
+		if d == nil || len(d.Kayitlar) == 0 {
+			continue
+		}
+		if (etkinPaketteVar('g') && d.Saglayici == sagChatgptAd) || (etkinPaketteVar('m') && d.Saglayici == sagGeminiAd) {
+			suzulenKorunan = append(suzulenKorunan, d)
+		}
+	}
+	y.Korunan = suzulenKorunan
+	return &y, false
+}
+
+func digerOnbellekOku() *digerOnbellek {
+	o, _ := digerOnbellekYukleDurumlu()
+	return o
 }
 
 func digerOnbellekYaz(o *digerOnbellek) {
@@ -588,10 +726,56 @@ type digerSonuc struct {
 	dilimler       []Dilim
 	bulgular       []Bulgu
 	okunan         int
+	onbellekYeni   bool
 	hesaplar       map[string]string
 	epostalar      map[string]string
 	limitler       map[string]limitDosyasi
 	haftaSifirlama map[string]int64
+	saglayiciToken map[string]int64
+}
+
+// dosyaGonderildiMi: önbellekteki bir dosyanın son başarılı gönderimde (200 OK) sunucuya
+// ulaştırılmış olup olmadığını döndürür. Goruldu > 0 ise dosyanın okunduğu an ile sonBasari
+// karşılaştırılır; v42'den kalan eski önbellek girdilerinde (Goruldu == 0) mtime kullanılır.
+func dosyaGonderildiMi(goruldu, mtimeNano, sonGonderim int64) bool {
+	if sonGonderim <= 0 {
+		return false
+	}
+	if goruldu > 0 {
+		return goruldu <= sonGonderim
+	}
+	return mtimeNano <= (sonGonderim+2)*1e9
+}
+
+func digerKorunanBuda(mevcut []*digerDosyaKaydi, saglayici string, simdi, sinir, sonGonderim int64, aktifSidler map[string]bool) []*digerDosyaKaydi {
+	if sonGonderim <= 0 {
+		return nil
+	}
+	var kalan []*digerDosyaKaydi
+	for _, kd := range mevcut {
+		if kd == nil || kd.Saglayici != saglayici {
+			continue
+		}
+		if kd.Sid != "" && aktifSidler[kd.Sid] {
+			continue
+		}
+		if dosyaGonderildiMi(kd.Goruldu, kd.Mtime, sonGonderim) {
+			continue
+		}
+		var yeniK []digerKayit
+		for _, k := range kd.Kayitlar {
+			if k.T >= sinir {
+				yeniK = append(yeniK, k)
+			}
+		}
+		if len(yeniK) > 0 {
+			kopya := *kd
+			kopya.Goruldu = simdi
+			kopya.Kayitlar = yeniK
+			kalan = append(kalan, &kopya)
+		}
+	}
+	return kalan
 }
 
 func toplaDiger(simdi int64) digerSonuc {
@@ -601,6 +785,7 @@ func toplaDiger(simdi int64) digerSonuc {
 		epostalar:      map[string]string{},
 		limitler:       map[string]limitDosyasi{},
 		haftaSifirlama: map[string]int64{},
+		saglayiciToken: map[string]int64{},
 	}
 	ekBulgu := func(kod, seviye, metin string) {
 		for _, b := range s.bulgular {
@@ -614,7 +799,7 @@ func toplaDiger(simdi int64) digerSonuc {
 		s.bulgular = append(s.bulgular, Bulgu{K: kod, S: seviye, T: metin})
 	}
 
-	if sagClaudeEtkin {
+	if etkinPaketteVar('c') {
 		eposta, hesapAnahtar, taramaUyarisi := claudeEkBilgi()
 		if hesapAnahtar != "" {
 			s.hesaplar[sagClaudeAd] = hesapAnahtar
@@ -628,31 +813,43 @@ func toplaDiger(simdi int64) digerSonuc {
 		claudeHaftaSifirlamaEkle(simdi, s.haftaSifirlama)
 	}
 
-	onb := digerOnbellekOku()
-	eskiSayisi := len(onb.Dosyalar)
+	onb, onbYeni := digerOnbellekYukleDurumlu()
+	if onbYeni && sonBasari() > 0 && (etkinPaketteVar('g') || etkinPaketteVar('m')) {
+		s.onbellekYeni = true
+	}
+	eskiSayisi := len(onb.Dosyalar) + len(onb.Korunan)
 	yeniDosyalar := map[string]*digerDosyaKaydi{}
+	var yeniKorunan []*digerDosyaKaydi
 
 	var toplananDosyalar []*digerDosyaKaydi
-	if sagChatgptEtkin {
-		parca := chatgptTopla(simdi, sinir, onb.Dosyalar, yeniDosyalar, &s, ekBulgu)
+	if etkinPaketteVar('g') {
+		parca, korunanG := chatgptTopla(simdi, sinir, onb.Dosyalar, onb.Korunan, yeniDosyalar, &s, ekBulgu)
 		toplananDosyalar = append(toplananDosyalar, parca...)
+		toplananDosyalar = append(toplananDosyalar, korunanG...)
+		yeniKorunan = append(yeniKorunan, korunanG...)
 	}
-	if sagGeminiEtkin {
-		parca := geminiTopla(simdi, sinir, onb.Dosyalar, yeniDosyalar, &s, ekBulgu)
+	if etkinPaketteVar('m') {
+		parca, korunanM := geminiTopla(simdi, sinir, onb.Dosyalar, onb.Korunan, yeniDosyalar, &s, ekBulgu)
 		toplananDosyalar = append(toplananDosyalar, parca...)
+		toplananDosyalar = append(toplananDosyalar, korunanM...)
+		yeniKorunan = append(yeniKorunan, korunanM...)
 	}
 
 	onb.Dosyalar = yeniDosyalar
-	if len(yeniDosyalar) > 0 || eskiSayisi > 0 {
+	onb.Korunan = yeniKorunan
+	if len(yeniDosyalar) > 0 || len(yeniKorunan) > 0 || eskiSayisi > 0 {
 		digerOnbellekYaz(onb)
 	}
 
 	esikler := esikleriOku()
 	saatlik := map[grupAnahtari]*sayac{}
 	besDk := map[grupAnahtari]*sayac{}
-	kayitIsle := func(sid string, k digerKayit) {
-		if k.T < sinir || k.T > simdi+300 {
+	kayitIsle := func(sgl, sid string, k digerKayit) {
+		if k.T < sinir || k.T > simdi+3600 {
 			return
+		}
+		if sgl != "" {
+			s.saglayiciToken[sgl] += k.In + k.Out + k.W5 + k.Cr
 		}
 		model := k.Model
 		if e := esikBul(esikler, model); e > 0 && k.In+k.Cr+k.W5 > e {
@@ -700,7 +897,7 @@ func toplaDiger(simdi int64) digerSonuc {
 			continue
 		}
 		for _, k := range d.Kayitlar {
-			kayitIsle(d.Sid, k)
+			kayitIsle(d.Saglayici, d.Sid, k)
 		}
 	}
 

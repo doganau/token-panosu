@@ -552,8 +552,26 @@ func sha256HexYerel(b []byte) string {
 	return imzaMetniSha256(b)
 }
 
+func ustundeGitVarMi(yol string) bool {
+	cur := filepath.Dir(filepath.Clean(yol))
+	for adim := 0; adim < 16; adim++ {
+		if !yerelYolMu(cur) {
+			return false
+		}
+		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
+			return true
+		}
+		ebeveyn := filepath.Dir(cur)
+		if ebeveyn == cur {
+			break
+		}
+		cur = ebeveyn
+	}
+	return false
+}
+
 func betikArsivle(yol string) {
-	if yol == "" || strings.ToLower(filepath.Base(yol)) == "kur.sh" || !tccGuvenliBetikYoluMu(yol) {
+	if yol == "" || strings.ToLower(filepath.Base(yol)) == "kur.sh" || !tccGuvenliBetikYoluMu(yol) || ustundeGitVarMi(yol) {
 		return
 	}
 	yedekDizin := filepath.Join(dizin, "eski-betikler")
@@ -774,8 +792,16 @@ func onarKomutu(b bayraklar) error {
 	}
 
 	if secilen == nil {
-		// Ağ geçici kapalıysa ilk geçerli adayı yine de kaydet
+		// Ağ geçici kapalıysa mevcut ayar.json cihazını koruyan adayı tercih et, yoksa ilk geçerli adayı kaydet
 		ad := adaylar[0]
+		if mevcutAyar.Cihaz != "" {
+			for _, x := range adaylar {
+				if x.Cihaz == mevcutAyar.Cihaz {
+					ad = x
+					break
+				}
+			}
+		}
 		sonAdres = sunucuAdresiCoz(b.url, ad.URL)
 		if !adresGecerli(sonAdres) {
 			return errors.New("geçerli sunucu adresi bulunamadı; --url https://... belirtin")

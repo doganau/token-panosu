@@ -19,38 +19,153 @@ import (
 	"strings"
 )
 
-func claudeMasaustuLimitYolu() string {
-	var yol string
-	if testModu {
-		yol = filepath.Join(dizin, "plan-usage-history.json")
-	} else if runtime.GOOS == "windows" {
-		if appdata := os.Getenv("APPDATA"); appdata != "" {
-			yol = filepath.Join(appdata, "Claude", "plan-usage-history.json")
+func claudeMasaustuDizinleri() []string {
+	ev := evDizini()
+	var liste []string
+	gorulen := map[string]bool{}
+	ekle := func(y string) {
+		if y == "" || !klasorMu(y) {
+			return
+		}
+		g := gercekYol(y)
+		if gorulen[g] {
+			return
+		}
+		gorulen[g] = true
+		liste = append(liste, y)
+	}
+	msixTara := func(paketKok string) {
+		if paketKok == "" || !klasorMu(paketKok) {
+			return
+		}
+		girdiler, err := os.ReadDir(paketKok)
+		if err != nil {
+			return
+		}
+		for _, g := range girdiler {
+			if !g.IsDir() {
+				continue
+			}
+			if !strings.Contains(strings.ToLower(g.Name()), "claude") {
+				continue
+			}
+			p := filepath.Join(paketKok, g.Name())
+			ekle(filepath.Join(p, "LocalCache", "Roaming", "Claude"))
+			ekle(filepath.Join(p, "LocalCache", "Local", "Claude"))
 		}
 	}
-	if yol == "" {
-		ev := evDizini()
-		if ev != "" {
-			if runtime.GOOS == "darwin" {
-				yol = filepath.Join(ev, "Library", "Application Support", "Claude", "plan-usage-history.json")
-			} else {
-				yol = filepath.Join(ev, ".config", "Claude", "plan-usage-history.json")
+	if testModu {
+		ekle(dizin)
+		ekle(filepath.Join(dizin, "Claude"))
+	}
+	if !testModu && runtime.GOOS == "windows" {
+		if appdata := os.Getenv("APPDATA"); appdata != "" {
+			ekle(filepath.Join(appdata, "Claude"))
+		}
+		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+			msixTara(filepath.Join(localApp, "Packages"))
+			ekle(filepath.Join(localApp, "Claude"))
+			ekle(filepath.Join(localApp, "AnthropicClaude"))
+		}
+	}
+	if ev != "" {
+		ekle(filepath.Join(ev, "Library", "Application Support", "Claude"))
+		ekle(filepath.Join(ev, "AppData", "Roaming", "Claude"))
+		msixTara(filepath.Join(ev, "AppData", "Local", "Packages"))
+		ekle(filepath.Join(ev, "AppData", "Local", "Claude"))
+		if !testModu {
+			if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+				ekle(filepath.Join(genislet(xdg), "Claude"))
 			}
 		}
+		ekle(filepath.Join(ev, ".config", "Claude"))
 	}
-	if yol == "" || !yerelYolMu(yol) {
-		return ""
+	return liste
+}
+
+func claudeMasaustuLimitYollari() []string {
+	var yollar []string
+	gorulen := map[string]bool{}
+	for _, d := range claudeMasaustuDizinleri() {
+		y := filepath.Join(d, "plan-usage-history.json")
+		if !yerelYolMu(y) {
+			continue
+		}
+		g := gercekYol(y)
+		if gorulen[g] {
+			continue
+		}
+		gorulen[g] = true
+		yollar = append(yollar, y)
 	}
-	return yol
+	return yollar
+}
+
+const claudeAppOncelikSn int64 = 20 * 60
+
+type masaustuOrnek struct {
+	T   int64                  `json:"t"` // ms
+	Org string                 `json:"org"`
+	U   map[string]json.Number `json:"u"`
+	Fh  *json.Number           `json:"fh"`
+	Sd  *json.Number           `json:"sd"`
 }
 
 type masaustuGecmis struct {
-	Version int `json:"version"`
-	Samples []struct {
-		T   int64                  `json:"t"` // ms
-		Org string                 `json:"org"`
-		U   map[string]json.Number `json:"u"`
-	} `json:"samples"`
+	Version int             `json:"version"`
+	Samples []masaustuOrnek `json:"samples"`
+}
+
+func ornekHaritasi(s masaustuOrnek) map[string]json.Number {
+	if len(s.U) > 0 {
+		return s.U
+	}
+	if s.Fh == nil && s.Sd == nil {
+		return nil
+	}
+	u := make(map[string]json.Number, 2)
+	if s.Fh != nil {
+		u["fh"] = *s.Fh
+	}
+	if s.Sd != nil {
+		u["sd"] = *s.Sd
+	}
+	return u
+}
+
+func claudeSonOrnekBul(g masaustuGecmis, aktifOrg string) (masaustuOrnek, map[string]json.Number, bool) {
+	if len(g.Samples) == 0 {
+		return masaustuOrnek{}, nil, false
+	}
+	orgEtiketliVar := false
+	for _, s := range g.Samples {
+		if strings.TrimSpace(s.Org) != "" {
+			orgEtiketliVar = true
+			break
+		}
+	}
+	for i := len(g.Samples) - 1; i >= 0; i-- {
+		s := g.Samples[i]
+		if s.T <= 0 {
+			continue
+		}
+		u := ornekHaritasi(s)
+		if len(u) == 0 {
+			continue
+		}
+		sOrg := strings.TrimSpace(s.Org)
+		if aktifOrg != "" {
+			if sOrg != "" {
+				if !strings.EqualFold(sOrg, aktifOrg) {
+					continue
+				}
+			} else if orgEtiketliVar {
+				continue
+			}
+		}
+		return s, u, true
+	}
+	return masaustuOrnek{}, nil, false
 }
 
 type claudeSifirlamaAralik struct {
@@ -124,20 +239,29 @@ func claudeGecmisSifirlamaBul(g masaustuGecmis, aktifOrg string, simdi int64) (i
 	if len(g.Samples) == 0 {
 		return 0, false
 	}
-	son := g.Samples[len(g.Samples)-1]
-	for _, k := range []string{"sdr", "sd_reset", "seven_day.resets_at", "seven_day_resets_at"} {
-		if v, var_ := son.U[k]; var_ {
-			if n, err := v.Int64(); err == nil && n > 1_600_000_000 {
-				if n > 1_000_000_000_000 {
-					n /= 1000
-				}
-				if r := sonrakiHaftaReset(n, simdi); r > 0 {
-					return r, true
+	_, sonU, okSon := claudeSonOrnekBul(g, aktifOrg)
+	if okSon {
+		for _, k := range []string{"sdr", "sd_reset", "seven_day.resets_at", "seven_day_resets_at"} {
+			if v, var_ := sonU[k]; var_ {
+				if n, err := v.Int64(); err == nil && n > 1_600_000_000 {
+					if n > 1_000_000_000_000 {
+						n /= 1000
+					}
+					if r := sonrakiHaftaReset(n, simdi); r > 0 {
+						return r, true
+					}
 				}
 			}
 		}
 	}
 
+	orgEtiketliVar := false
+	for _, s := range g.Samples {
+		if strings.TrimSpace(s.Org) != "" {
+			orgEtiketliVar = true
+			break
+		}
+	}
 	type ornek struct {
 		sn int64
 		sd float64
@@ -147,10 +271,18 @@ func claudeGecmisSifirlamaBul(g masaustuGecmis, aktifOrg string, simdi int64) (i
 		if s.T <= 0 {
 			continue
 		}
-		if aktifOrg != "" && strings.TrimSpace(s.Org) != "" && strings.TrimSpace(s.Org) != aktifOrg {
-			continue
+		sOrg := strings.TrimSpace(s.Org)
+		if aktifOrg != "" {
+			if sOrg != "" {
+				if !strings.EqualFold(sOrg, aktifOrg) {
+					continue
+				}
+			} else if orgEtiketliVar {
+				continue
+			}
 		}
-		val, var_ := s.U["sd"]
+		u := ornekHaritasi(s)
+		val, var_ := u["sd"]
 		if !var_ {
 			continue
 		}
@@ -237,79 +369,200 @@ func claudeGecmisSifirlamaBul(g masaustuGecmis, aktifOrg string, simdi int64) (i
 	return 0, false
 }
 
-// claudeHaftalikSifirlamaOku: plan-usage-history.json içinden haftalık sıfırlama zamanını salt okunur çıkarır.
+// limitDurumOku: Claude Code statusLine (durum-satiri) tarafından yazılan limit_durum.json kaydını
+// aktif hesapla (Org) ve süresi dolmamış pencerelerle (resets_at > simdi) doğrulayarak okur.
+func limitDurumOku(simdi int64) (limitDosyasi, bool) {
+	k, ok := limitDurumKayitOku()
+	if !ok {
+		return limitDosyasi{}, false
+	}
+	if simdi > 0 && simdi-k.T > 24*3600 {
+		return limitDosyasi{}, false
+	}
+	aktifOrg := strings.ToLower(strings.TrimSpace(claudeAktifOrgUUIDOku()))
+	if aktifOrg != "" && strings.TrimSpace(k.Org) != "" && !strings.EqualFold(strings.TrimSpace(k.Org), aktifOrg) {
+		return limitDosyasi{}, false
+	}
+	temiz := limitDurumTemizle(k.R, simdi)
+	if len(temiz) == 0 {
+		return limitDosyasi{}, false
+	}
+	temiz["kaynak_app"] = json.Number("0")
+	return limitDosyasi{T: k.T, R: limitSinirla(temiz)}, true
+}
+
+// claudeHaftalikSifirlamaOku: önce Claude Code statusLine'ın (limit_durum.json) doğrudan API'den gelen
+// kesin seven_day.resets_at zamanını, yoksa plan-usage-history.json düşüş kesişimini okur.
 func claudeHaftalikSifirlamaOku(simdi int64) (int64, bool) {
-	yol := claudeMasaustuLimitYolu()
-	if yol == "" {
-		return 0, false
+	aktifOrg := strings.ToLower(strings.TrimSpace(claudeAktifOrgUUIDOku()))
+	if k, ok := limitDurumKayitOku(); ok {
+		if (simdi <= 0 || simdi-k.T <= 14*86400) &&
+			(aktifOrg == "" || strings.TrimSpace(k.Org) == "" || strings.EqualFold(strings.TrimSpace(k.Org), aktifOrg)) {
+			if wr := limitResetSnOku(k.R, "seven_day.resets_at"); wr > 0 {
+				if r := sonrakiHaftaReset(wr, simdi); r > 0 {
+					return r, true
+				}
+			}
+		}
 	}
-	b, err := os.ReadFile(yol)
-	if err != nil {
-		return 0, false
+	var enIyiT int64
+	var enIyiReset int64
+	for _, yol := range claudeMasaustuLimitYollari() {
+		b, err := os.ReadFile(yol)
+		if err != nil {
+			continue
+		}
+		var g masaustuGecmis
+		if json.Unmarshal(b, &g) != nil || len(g.Samples) == 0 {
+			continue
+		}
+		son, _, okSon := claudeSonOrnekBul(g, aktifOrg)
+		if !okSon || son.T <= 0 {
+			continue
+		}
+		if simdi > 0 && simdi-(son.T/1000) > 14*86400 {
+			continue
+		}
+		sonOrg := strings.TrimSpace(son.Org)
+		if son.T >= enIyiT {
+			if r, ok := claudeGecmisSifirlamaBul(g, sonOrg, simdi); ok && r > 0 {
+				enIyiT = son.T
+				enIyiReset = r
+			}
+		}
 	}
-	var g masaustuGecmis
-	if json.Unmarshal(b, &g) != nil || len(g.Samples) == 0 {
-		return 0, false
+	if enIyiReset > 0 {
+		return enIyiReset, true
 	}
-	son := g.Samples[len(g.Samples)-1]
-	if son.T <= 0 {
-		return 0, false
-	}
-	if simdi > 0 && simdi-(son.T/1000) > 14*86400 {
-		return 0, false
-	}
-	return claudeGecmisSifirlamaBul(g, strings.TrimSpace(son.Org), simdi)
+	return 0, false
 }
 
 func limitMasaustuOku(simdi int64) (limitDosyasi, bool) {
-	yol := claudeMasaustuLimitYolu()
-	if yol == "" {
-		return limitDosyasi{}, false
-	}
-	b, err := os.ReadFile(yol)
-	if err != nil {
-		return limitDosyasi{}, false
-	}
-	var g masaustuGecmis
-	if json.Unmarshal(b, &g) != nil || len(g.Samples) == 0 {
-		return limitDosyasi{}, false
-	}
-	son := g.Samples[len(g.Samples)-1]
-	if son.T <= 0 || len(son.U) == 0 {
-		return limitDosyasi{}, false
-	}
-	sn := son.T / 1000
-	if simdi > 0 && simdi-sn > 24*3600 { // 24 saatten eskiyse atla
-		return limitDosyasi{}, false
-	}
+	aktifOrg := strings.ToLower(strings.TrimSpace(claudeAktifOrgUUIDOku()))
 	eslesmeler := map[string]string{
 		"sd":  "seven_day.used_percentage",
 		"fh":  "five_hour.used_percentage",
 		"sdo": "seven_day_opus.used_percentage",
+		"so":  "seven_day_opus.used_percentage",
+		"oa":  "seven_day_oauth_apps.used_percentage",
+		"sn":  "seven_day_sonnet.used_percentage",
+		"cw":  "seven_day_cowork.used_percentage",
+		"om":  "seven_day_omelette.used_percentage",
+		"op":  "omelette_promotional.used_percentage",
 		"xu":  "extra_usage.used_percentage",
-		"so":  "seven_day_oauth_apps.used_percentage",
-		"sn":  "seven_day_native_oauth_apps.used_percentage",
 	}
-	cikti := map[string]json.Number{}
-	for k, hedef := range eslesmeler {
-		if val, var_ := son.U[k]; var_ {
-			if f, err := val.Float64(); err == nil && f >= 0 && f <= 100 {
-				cikti[hedef] = val
+	bilinenReset, bilinenResetVar := claudeHaftalikSifirlamaOku(simdi)
+	var enIyi limitDosyasi
+	var bulundu bool
+	for _, yol := range claudeMasaustuLimitYollari() {
+		b, err := os.ReadFile(yol)
+		if err != nil {
+			continue
+		}
+		var g masaustuGecmis
+		if json.Unmarshal(b, &g) != nil || len(g.Samples) == 0 {
+			continue
+		}
+		son, sonU, okSon := claudeSonOrnekBul(g, aktifOrg)
+		if !okSon || son.T <= 0 || len(sonU) == 0 {
+			continue
+		}
+		sonOrg := strings.TrimSpace(son.Org)
+		sn := son.T / 1000
+		if simdi > 0 && simdi-sn > 24*3600 { // 24 saatten eskiyse atla
+			continue
+		}
+		wr, wrOk := claudeGecmisSifirlamaBul(g, sonOrg, simdi)
+		if (!wrOk || wr <= 0) && bilinenResetVar && bilinenReset > 0 {
+			wr, wrOk = bilinenReset, true
+		}
+		// Haftalık sıfırlama sonrası: önceki pencereye ait (< wr - haftaSn) bayat App örneğini atla
+		if wrOk && wr > haftaSn && sn < wr-haftaSn {
+			continue
+		}
+		if bulundu && sn < enIyi.T {
+			continue
+		}
+		cikti := map[string]json.Number{}
+		for k, hedef := range eslesmeler {
+			if val, var_ := sonU[k]; var_ {
+				if f, err := val.Float64(); err == nil && f >= 0 && f <= 100 {
+					cikti[hedef] = val
+				}
+			}
+		}
+		if len(cikti) == 0 {
+			continue
+		}
+		if _, sdVar := cikti["seven_day.used_percentage"]; sdVar && wrOk && wr > 0 {
+			cikti["seven_day.resets_at"] = json.Number(strconv.FormatInt(wr, 10))
+		}
+		cikti["kaynak_app"] = json.Number("1")
+		enIyi = limitDosyasi{T: sn, R: limitSinirla(cikti)}
+		bulundu = true
+	}
+	return enIyi, bulundu
+}
+
+// Gönderilecek limit: Claude masaüstü uygulaması (plan-usage-history.json, kaynak_app=1) önceliklidir;
+// uygulama 2 saatten uzun süredir güncellememişse ya da hiç yoksa CLI statusLine (limit_durum.json,
+// kaynak_app=0) yedek olarak alınır ve her durumda kesin seven_day.resets_at / aktif five_hour ile zenginleştirilir.
+func limitBirlesik(simdi int64) (limitDosyasi, bool) {
+	md, mdVar := limitMasaustuOku(simdi)
+	ds, dsVar := limitDurumOku(simdi)
+	if !mdVar && !dsVar {
+		return limitDosyasi{}, false
+	}
+	if !mdVar {
+		if ds.R == nil {
+			ds.R = map[string]json.Number{}
+		}
+		ds.R["kaynak_app"] = json.Number("0")
+		return limitDosyasi{T: ds.T, R: limitSinirla(ds.R)}, true
+	}
+	if !dsVar {
+		if md.R == nil {
+			md.R = map[string]json.Number{}
+		}
+		md.R["kaynak_app"] = json.Number("1")
+		return limitDosyasi{T: md.T, R: limitSinirla(md.R)}, true
+	}
+	secilen, diger, kaynak := md, ds, "1"
+	if ds.T-md.T > claudeAppOncelikSn {
+		secilen, diger, kaynak = ds, md, "0"
+	}
+	birlesik := map[string]json.Number{}
+	for k, v := range secilen.R {
+		birlesik[k] = v
+	}
+	if wr := limitResetSnOku(ds.R, "seven_day.resets_at"); wr > 0 {
+		birlesik["seven_day.resets_at"] = json.Number(strconv.FormatInt(wr, 10))
+	}
+	if _, var_ := birlesik["five_hour.used_percentage"]; !var_ {
+		if v, ok := diger.R["five_hour.used_percentage"]; ok {
+			digerFiveReset := limitResetSnOku(diger.R, "five_hour.resets_at")
+			if (digerFiveReset > 0 && (simdi <= 0 || digerFiveReset > simdi)) ||
+				(digerFiveReset == 0 && kaynak == "0" && (simdi <= 0 || simdi-diger.T <= 3600)) {
+				birlesik["five_hour.used_percentage"] = v
+				if digerFiveReset > 0 {
+					birlesik["five_hour.resets_at"] = json.Number(strconv.FormatInt(digerFiveReset, 10))
+				}
+			}
+		}
+	} else if _, resVar := birlesik["five_hour.resets_at"]; !resVar {
+		if digerFiveReset := limitResetSnOku(diger.R, "five_hour.resets_at"); digerFiveReset > 0 && (simdi <= 0 || digerFiveReset > simdi) {
+			if kaynak == "1" && secilen.T < digerFiveReset-5*3600 {
+				if v, ok := diger.R["five_hour.used_percentage"]; ok {
+					birlesik["five_hour.used_percentage"] = v
+					birlesik["five_hour.resets_at"] = json.Number(strconv.FormatInt(digerFiveReset, 10))
+				} else {
+					delete(birlesik, "five_hour.used_percentage")
+				}
+			} else {
+				birlesik["five_hour.resets_at"] = json.Number(strconv.FormatInt(digerFiveReset, 10))
 			}
 		}
 	}
-	if len(cikti) == 0 {
-		return limitDosyasi{}, false
-	}
-	if _, sdVar := cikti["seven_day.used_percentage"]; sdVar {
-		if wr, ok := claudeGecmisSifirlamaBul(g, strings.TrimSpace(son.Org), simdi); ok {
-			cikti["seven_day.resets_at"] = json.Number(strconv.FormatInt(wr, 10))
-		}
-	}
-	return limitDosyasi{T: sn, R: limitSinirla(cikti)}, true
-}
-
-// Gönderilecek limit: yalnızca Claude masaüstü geçmişi
-func limitBirlesik(simdi int64) (limitDosyasi, bool) {
-	return limitMasaustuOku(simdi)
+	birlesik["kaynak_app"] = json.Number(kaynak)
+	return limitDosyasi{T: secilen.T, R: limitSinirla(birlesik)}, true
 }

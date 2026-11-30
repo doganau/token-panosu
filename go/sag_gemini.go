@@ -49,6 +49,9 @@ func geminiHesapLimitVeResetOku(simdi int64) (string, string, limitDosyasi, bool
 		)
 	}
 	adayYollar = append(adayYollar, filepath.Join(ev, ".gemini", "google_accounts.json"))
+	for _, we := range wslEvDizinleri() {
+		adayYollar = append(adayYollar, filepath.Join(we, ".gemini", "google_accounts.json"))
+	}
 
 	var enYeniHesap string
 	var enYeniMt int64
@@ -168,6 +171,9 @@ func geminiKokleri() []string {
 		ekle(filepath.Join(genislet(gh), "tmp"))
 	}
 	ekle(filepath.Join(ev, ".gemini", "tmp"))
+	for _, we := range wslEvDizinleri() {
+		ekle(filepath.Join(we, ".gemini", "tmp"))
+	}
 	return liste
 }
 
@@ -292,7 +298,6 @@ func geminiKotaYenile(simdi int64) { agyKotaYenile(simdi) }
 
 func geminiOrtamKontrol(ekBulgu func(kod, seviye, metin string)) {
 	ev := evDizini()
-	evGercek := gercekYol(ev)
 	geminiYollar := []string{
 		filepath.Join(ev, ".gemini"),
 		filepath.Join(ev, ".gemini", "tmp"),
@@ -300,8 +305,7 @@ func geminiOrtamKontrol(ekBulgu func(kod, seviye, metin string)) {
 	if gh := strings.TrimSpace(os.Getenv("GEMINI_CLI_HOME")); gh != "" {
 		ghGen := genislet(gh)
 		geminiYollar = append(geminiYollar, ghGen, filepath.Join(ghGen, ".gemini", "tmp"), filepath.Join(ghGen, "tmp"))
-		ghGercek := gercekYol(ghGen)
-		if ghGercek != gercekYol(filepath.Join(ev, ".gemini")) && ghGercek != evGercek {
+		if !yolEsitMi(ghGen, filepath.Join(ev, ".gemini")) && !yolEsitMi(ghGen, ev) {
 			ekBulgu("config_dir_gemini", "d", "GEMINI_CLI_HOME ayarlı: Gemini kayıtları farklı bir klasörde (o da sayılıyor)")
 		}
 	}
@@ -324,11 +328,11 @@ func geminiOrtamKontrol(ekBulgu func(kod, seviye, metin string)) {
 	}
 }
 
-func geminiTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosyaKaydi, s *digerSonuc, ekBulgu func(kod, seviye, metin string)) []*digerDosyaKaydi {
+func geminiTopla(simdi, sinir int64, onceki map[string]*digerDosyaKaydi, korunanOnceki []*digerDosyaKaydi, yeniDosyalar map[string]*digerDosyaKaydi, s *digerSonuc, ekBulgu func(kod, seviye, metin string)) ([]*digerDosyaKaydi, []*digerDosyaKaydi) {
 	geminiOrtamKontrol(ekBulgu)
 
 	var geminiDosyalar []*digerDosyaKaydi
-	var kuculenGemini, engelGemini bool
+	var kuculenGemini, engelGemini, geriAlinanGemini bool
 
 	for _, kok := range geminiKokleri() {
 		if !yerelYolMu(kok) {
@@ -362,12 +366,10 @@ func geminiTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosya
 			if err != nil || !st.Mode().IsRegular() {
 				return nil
 			}
-			if float64(st.ModTime().UnixNano())/1e9 < float64(sinir) {
-				return nil
-			}
 			if _, var_ := yeniDosyalar[yol]; var_ {
 				return nil
 			}
+			mtNano := st.ModTime().UnixNano()
 			eski := onceki[yol]
 			var eskiTok int64
 			if eski != nil {
@@ -377,11 +379,20 @@ func geminiTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosya
 					}
 				}
 			}
+			if float64(mtNano)/1e9 < float64(sinir) {
+				if eski == nil || eskiTok == 0 {
+					return nil
+				}
+				if mtNano < eski.Mtime-60*1e9 {
+					geriAlinanGemini = true
+				}
+			}
 			d, okundu := geminiDosyaOku(yol, st, eski)
 			if d == nil {
 				return nil
 			}
 			if okundu {
+				d.Goruldu = simdi
 				s.okunan++
 			}
 			var yeniTok int64
@@ -390,7 +401,7 @@ func geminiTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosya
 					yeniTok += k.In + k.Out + k.W5 + k.Cr
 				}
 			}
-			if eskiTok-yeniTok >= 1000 {
+			if eskiTok-yeniTok >= 25_000 {
 				kuculenGemini = true
 			}
 			yeniDosyalar[yol] = d
@@ -399,13 +410,16 @@ func geminiTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosya
 		})
 	}
 
-	agyDosyalar, agyOkunan, agyKuculen, agyEngel := antigravityTopla(onceki, yeniDosyalar, sinir)
+	agyDosyalar, agyOkunan, agyKuculen, agyEngel, agyGeriAlinan := antigravityTopla(simdi, onceki, yeniDosyalar, sinir)
 	s.okunan += agyOkunan
 	if agyKuculen {
 		kuculenGemini = true
 	}
 	if agyEngel {
 		engelGemini = true
+	}
+	if agyGeriAlinan {
+		geriAlinanGemini = true
 	}
 
 	tumDosyalar := make([]*digerDosyaKaydi, 0, len(geminiDosyalar)+len(agyDosyalar))
@@ -419,6 +433,8 @@ func geminiTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosya
 		}
 	}
 
+	sonGonderim := sonBasari()
+	korunanSonuc := digerKorunanBuda(korunanOnceki, sagGeminiAd, simdi, sinir, sonGonderim, aktifSidler)
 	var silinenGemini int64
 	yediGunOnce := simdi - 7*86400
 	for yol, eskiD := range onceki {
@@ -431,19 +447,37 @@ func geminiTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosya
 		if _, err := os.Stat(yol); !errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
+		if dosyaGonderildiMi(eskiD.Goruldu, eskiD.Mtime, sonGonderim) {
+			continue
+		}
+		var kurtarilan []digerKayit
 		for _, k := range eskiD.Kayitlar {
-			if k.T >= yediGunOnce {
+			if k.T >= sinir {
+				kurtarilan = append(kurtarilan, k)
+			}
+			if k.T >= yediGunOnce && (sonGonderim <= 0 || k.T > sonGonderim) {
 				silinenGemini += k.In + k.Out + k.W5 + k.Cr
 			}
 		}
+		if sonGonderim > 0 && len(kurtarilan) > 0 {
+			korunanSonuc = append(korunanSonuc, &digerDosyaKaydi{
+				Saglayici: sagGeminiAd,
+				Mtime:     eskiD.Mtime,
+				Goruldu:   simdi,
+				Sid:       eskiD.Sid,
+				Kayitlar:  kurtarilan,
+			})
+		}
 	}
 
-	var gelecekGemini, editliGemini, buyukGemini int
+	var gelecekSupheliGemini, gelecekDikkatGemini, editliGemini, buyukGemini int
 	for _, d := range tumDosyalar {
 		mtSn := float64(d.Mtime) / 1e9
 		for _, k := range d.Kayitlar {
-			if k.T > simdi+300 {
-				gelecekGemini++
+			if k.T > simdi+3600 {
+				gelecekSupheliGemini++
+			} else if k.T > simdi+300 {
+				gelecekDikkatGemini++
 			}
 			if k.T >= sinir && float64(k.T) > mtSn+3600 {
 				editliGemini++
@@ -461,13 +495,17 @@ func geminiTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosya
 		ekBulgu("kuculen_gemini", "s", "Gemini/Antigravity oturum dökümündeki geçmiş token kayıtları azaltılmış ya da kırpılmış")
 	}
 	if silinenGemini >= 25_000 {
-		ekBulgu("silinen_gemini", "s", fmt.Sprintf("Son 7 güne ait silinmiş Gemini/Antigravity oturum dosyalarında %d bin token tespit edildi", silinenGemini/1000))
+		ekBulgu("silinen_gemini", "s", fmt.Sprintf("Son 7 güne ait henüz gönderilmeden silinmiş Gemini/Antigravity oturumlarında %d bin token tespit edildi", silinenGemini/1000))
 	}
-	if gelecekGemini > 0 {
-		ekBulgu("gelecek_gemini", "s", fmt.Sprintf("%d Gemini/Antigravity kaydı gelecek tarihli: saat ya da kayıt dosyası oynanmış olabilir", gelecekGemini))
+	if gelecekSupheliGemini > 0 {
+		ekBulgu("gelecek_gemini", "s", fmt.Sprintf("%d Gemini/Antigravity kaydı 1 saatten fazla gelecek tarihli: saat ya da kayıt dosyası oynanmış olabilir", gelecekSupheliGemini))
+	} else if gelecekDikkatGemini > 0 {
+		ekBulgu("gelecek_gemini", "d", fmt.Sprintf("%d Gemini/Antigravity kaydı birkaç dakika ileri tarihli (sistem saati farkı olabilir)", gelecekDikkatGemini))
 	}
-	if editliGemini > 0 {
-		ekBulgu("editli_gemini", "s", fmt.Sprintf("%d Gemini/Antigravity kaydının tarihi dosya değişim zamanından sonra: sonradan düzenlenmiş olabilir", editliGemini))
+	if geriAlinanGemini {
+		ekBulgu("editli_gemini", "s", "Gemini/Antigravity oturum dosyasının değişim zamanı geri alınmış: kullanım gizleniyor olabilir")
+	} else if editliGemini > 0 {
+		ekBulgu("editli_gemini", "d", fmt.Sprintf("%d Gemini/Antigravity kaydının tarihi dosya değişim zamanından sonra", editliGemini))
 	}
 	if buyukGemini > 0 {
 		ekBulgu("buyuk_gemini", "s", fmt.Sprintf("%d Gemini/Antigravity kaydında imkânsız derecede büyük token değeri var", buyukGemini))
@@ -487,5 +525,5 @@ func geminiTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosya
 		s.limitler[sagGeminiAd] = geminiLim
 	}
 
-	return tumDosyalar
+	return tumDosyalar, korunanSonuc
 }

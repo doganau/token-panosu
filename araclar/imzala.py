@@ -85,7 +85,30 @@ def modulus_hesapla(pem_bytes):
         r = sh("openssl", "rsa", "-in", pem, "-noout", "-modulus", text=True)
         if r.returncode != 0 or "=" not in r.stdout:
             sys.exit("Açık anahtar modülü okunamadı: " + r.stderr)
-        return r.stdout.strip().split("=", 1)[1].lower()
+        mod_hex = r.stdout.strip().split("=", 1)[1].lower()
+        try:
+            n_val = int(mod_hex, 16)
+        except ValueError:
+            sys.exit("Açık anahtar modülü geçersiz onaltılık biçimde")
+        if n_val.bit_length() < 3072 or (n_val & 1) == 0:
+            sys.exit("RSA anahtar uzunluğu en az 3072 bit olmalı")
+        return mod_hex
+
+
+def atomik_json_yaz(yol, veri):
+    ust = os.path.dirname(os.path.abspath(yol))
+    os.makedirs(ust, exist_ok=True)
+    fd, gec = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=ust)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(veri, f, indent=1)
+            f.write("\n")
+        os.chmod(gec, 0o644)
+        os.replace(gec, yol)
+    except Exception:
+        if os.path.exists(gec):
+            os.unlink(gec)
+        raise
 
 
 def acik_anahtar():
@@ -184,7 +207,7 @@ def anahtar_uret():
 
 
 def imzasiz():
-    json.dump({"ikili": None}, open(MANIFEST, "w"), indent=1)
+    atomik_json_yaz(MANIFEST, {"ikili": None})
     print("İmzasız kurulum manifestosu yazıldı (otomatik ikili güncelleme devre dışı).")
 
 
@@ -255,7 +278,7 @@ def imzala():
     cikti = {"ikili": {"surum": surum, "dosyalar": sonuc}}
     if gecmis:
         cikti["gecmis"] = gecmis
-    json.dump(cikti, open(MANIFEST, "w"), indent=1)
+    atomik_json_yaz(MANIFEST, cikti)
     print("İmzalandı: sürüm %d, %d dosya (%s)" % (surum, len(sonuc), ", ".join(sorted(sonuc))))
 
 

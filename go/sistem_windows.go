@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -131,11 +132,15 @@ func yerineKoy(gec, hedef string) error {
 
 // Çalışan program kendi klasörünü hemen silemez: diğer dosyaları sil, klasörü kısa süre sonra kaldır
 func klasoruSil(d string) {
+	if d == "" || !yerelYolMu(d) {
+		return
+	}
 	girdiler, _ := os.ReadDir(d)
 	for _, g := range girdiler {
 		_ = os.RemoveAll(filepath.Join(d, g.Name()))
 	}
-	c := exec.Command("cmd", "/c", "ping 127.0.0.1 -n 4 > nul & rmdir /s /q \""+d+"\"")
+	c := exec.Command("cmd", "/c", `ping 127.0.0.1 -n 4 > nul & rmdir /s /q "%TP_SIL_HEDEF%"`)
+	c.Env = append(os.Environ(), "TP_SIL_HEDEF="+d)
 	gizliPencere(c)
 	_ = c.Start()
 }
@@ -154,38 +159,42 @@ func gorevXML(ikili, kullanici string) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Token Panosu gonderici: 5 dakikada bir Token Panosu kullanim verisini gonderir</Description></RegistrationInfo>
-  <Triggers>
-    <TimeTrigger>
-      <StartBoundary>%s</StartBoundary>
+    <Triggers>
+      <TimeTrigger>
+        <StartBoundary>%s</StartBoundary>
+        <Enabled>true</Enabled>
+        <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+      </TimeTrigger>
+      <LogonTrigger>
+        <Enabled>true</Enabled>
+        <Delay>PT1M</Delay>
+        <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+      </LogonTrigger>
+    </Triggers>
+    <Principals>
+      <Principal id="Author"><UserId>%s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal>
+    </Principals>
+    <Settings>
+      <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+      <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+      <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+      <AllowHardTerminate>true</AllowHardTerminate>
+      <StartWhenAvailable>true</StartWhenAvailable>
+      <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+      <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+      <AllowStartOnDemand>true</AllowStartOnDemand>
       <Enabled>true</Enabled>
-      <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
-    </TimeTrigger>
-    <LogonTrigger><Enabled>true</Enabled><UserId>%s</UserId><Delay>PT1M</Delay></LogonTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author"><UserId>%s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
-    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <Hidden>true</Hidden>
-    <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
-    <Priority>7</Priority>
-  </Settings>
-  <Actions Context="Author">
-    <Exec><Command>%s</Command><Arguments>gonder --sessiz</Arguments></Exec>
-  </Actions>
-</Task>
-`, time.Now().Format("2006-01-02T15:04:05"), xmlKacis(kullanici), xmlKacis(kullanici), xmlKacis(ikili))
+      <Hidden>true</Hidden>
+      <RunOnlyIfIdle>false</RunOnlyIfIdle>
+      <WakeToRun>false</WakeToRun>
+      <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
+      <Priority>7</Priority>
+    </Settings>
+    <Actions Context="Author">
+      <Exec><Command>%s</Command><Arguments>gonder --sessiz</Arguments></Exec>
+    </Actions>
+  </Task>
+`, time.Now().Format("2006-01-02T15:04:05"), xmlKacis(kullanici), xmlKacis(ikili))
 }
 
 // Görev Zamanlayıcı: oturum açıkken 5 dakikada bir ve her oturum açılışında; pilde de çalışır
@@ -207,6 +216,15 @@ func zamanlayiciKur(ikili string) error {
 	return nil
 }
 
+func zamanlayiciYenile(ikili string) error {
+	c := exec.Command("schtasks", "/Query", "/TN", gorevAdi, "/XML")
+	gizliPencere(c)
+	if out, err := c.Output(); err == nil && strings.Contains(string(out), xmlKacis(ikili)) {
+		return nil
+	}
+	return zamanlayiciKur(ikili)
+}
+
 func zamanlayiciKaldir() {
 	c := exec.Command("schtasks", "/Delete", "/F", "/TN", gorevAdi)
 	gizliPencere(c)
@@ -221,4 +239,143 @@ func kabukKomutu(ctx context.Context, s string) *exec.Cmd {
 	return c
 }
 
-func yerelYolMu(string) bool { return true }
+func wslYoluMu(yol string) bool {
+	s := strings.ReplaceAll(strings.TrimSpace(yol), "/", `\`)
+	k := strings.ToLower(s)
+	var kalan string
+	switch {
+	case strings.HasPrefix(k, `\\wsl.localhost\`):
+		kalan = s[len(`\\wsl.localhost\`):]
+	case strings.HasPrefix(k, `\\wsl$\`):
+		kalan = s[len(`\\wsl$\`):]
+	default:
+		return false
+	}
+	kalan = strings.TrimRight(kalan, `\`)
+	if kalan == "" {
+		return false
+	}
+	parcalar := strings.Split(kalan, `\`)
+	if len(parcalar) == 0 || parcalar[0] == "" || parcalar[0] == "." || parcalar[0] == ".." {
+		return false
+	}
+	for _, p := range parcalar {
+		if p == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func yerelYolMu(yol string) bool {
+	s := strings.TrimSpace(yol)
+	if s == "" {
+		return false
+	}
+	if wslYoluMu(s) {
+		return true
+	}
+	if strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//") {
+		return false
+	}
+	return true
+}
+
+var (
+	wslOnce     sync.Once
+	wslOnbellek []string
+)
+
+func wslEvDizinleri() []string {
+	if testModu {
+		t := strings.TrimSpace(os.Getenv("TOKEN_PANOSU_WSL_TEST_EV"))
+		if t == "" {
+			return nil
+		}
+		var cikti []string
+		for _, p := range strings.Split(t, string(os.PathListSeparator)) {
+			p = strings.TrimSpace(p)
+			if p != "" && klasorMu(p) {
+				cikti = append(cikti, p)
+			}
+		}
+		return cikti
+	}
+	wslOnce.Do(func() {
+		ctx, iptal := context.WithTimeout(context.Background(), 1*time.Second)
+		defer iptal()
+		c := exec.CommandContext(ctx, "reg.exe", "query", `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`, "/s", "/v", "DistributionName")
+		gizliPencere(c)
+		cikti, err := c.Output()
+		if err != nil || len(cikti) == 0 {
+			return
+		}
+		var dagitimlar []string
+		gorulenD := map[string]bool{}
+		for _, satir := range strings.Split(string(cikti), "\n") {
+			idx := strings.Index(satir, "REG_SZ")
+			if idx < 0 {
+				continue
+			}
+			ad := strings.TrimSpace(satir[idx+len("REG_SZ"):])
+			k := strings.ToLower(ad)
+			if ad == "" || strings.HasPrefix(k, "docker-desktop") || strings.HasPrefix(k, "rancher-desktop") || strings.HasPrefix(k, "podman") {
+				continue
+			}
+			if !gorulenD[k] {
+				gorulenD[k] = true
+				dagitimlar = append(dagitimlar, ad)
+			}
+		}
+		if len(dagitimlar) == 0 {
+			return
+		}
+		ch := make(chan []string, 1)
+		go func() {
+			var evler []string
+			gorulenEv := map[string]bool{}
+			ekleEv := func(y string) {
+				if y == "" || !wslYoluMu(y) {
+					return
+				}
+				k := strings.ToLower(y)
+				if gorulenEv[k] {
+					return
+				}
+				if st, errS := os.Stat(y); errS == nil && st.IsDir() {
+					gorulenEv[k] = true
+					evler = append(evler, y)
+				}
+			}
+			for _, d := range dagitimlar {
+				for _, kokOnek := range []string{`\\wsl.localhost\` + d, `\\wsl$\` + d} {
+					homeYol := kokOnek + `\home`
+					girdiler, errH := os.ReadDir(homeYol)
+					if errH != nil {
+						continue
+					}
+					for _, g := range girdiler {
+						if g.IsDir() && g.Name() != "" && g.Name() != "." && g.Name() != ".." {
+							ekleEv(homeYol + `\` + g.Name())
+						}
+					}
+					rootYol := kokOnek + `\root`
+					for _, alt := range []string{`.claude`, `.codex`, `.gemini`} {
+						if klasorMu(rootYol + `\` + alt) {
+							ekleEv(rootYol)
+							break
+						}
+					}
+					break
+				}
+			}
+			ch <- evler
+		}()
+		select {
+		case res := <-ch:
+			wslOnbellek = res
+		case <-time.After(1500 * time.Millisecond):
+		}
+	})
+	return wslOnbellek
+}

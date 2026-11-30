@@ -20,6 +20,14 @@ cd "$KOK"
 
 KAYNAK_REPO="${TOKEN_PANOSU_KAYNAK_REPO:-doganau/token-panosu}"
 KAYNAK_DAL="${TOKEN_PANOSU_KAYNAK_DAL:-main}"
+if ! printf '%s' "$KAYNAK_REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || printf '%s' "$KAYNAK_REPO" | grep -Fq '..'; then
+  printf "✗ Geçersiz kaynak depo biçimi: %s\n" "$KAYNAK_REPO" >&2
+  exit 1
+fi
+if ! printf '%s' "$KAYNAK_DAL" | grep -Eq '^[A-Za-z0-9._/-]+$' || printf '%s' "$KAYNAK_DAL" | grep -Fq '..'; then
+  printf "✗ Geçersiz kaynak dal biçimi: %s\n" "$KAYNAK_DAL" >&2
+  exit 1
+fi
 KAYNAK_GIT="https://github.com/${KAYNAK_REPO}.git"
 
 ZORLA=0
@@ -86,7 +94,7 @@ fi
 YEREL_SURUM="$(sed -nE 's/^[[:space:]]*Surum[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' go/main.go | head -n 1)"
 [ -n "$YEREL_SURUM" ] || YEREL_SURUM=0
 
-UZAK_GO="$(curl -fsSL --max-time 10 "https://raw.githubusercontent.com/${KAYNAK_REPO}/${KAYNAK_DAL}/go/main.go" || true)"
+UZAK_GO="$(curl -fsSL --proto '=https' --tlsv1.2 --globoff --max-time 10 "https://raw.githubusercontent.com/${KAYNAK_REPO}/${KAYNAK_DAL}/go/main.go" || true)"
 UZAK_SURUM="$(printf '%s\n' "$UZAK_GO" | sed -nE 's/^[[:space:]]*Surum[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' | head -n 1)"
 
 if [ -z "$UZAK_SURUM" ]; then

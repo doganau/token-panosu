@@ -43,15 +43,15 @@ try {
   --line-strong-d: #3f4f66;
   --shell-l: rgba(255, 255, 255, .86);
   --shell-d: rgba(11, 15, 22, .84);
-  --accent-l: #b86228;
+  --accent-l: #a8551e;
   --accent-d: #de9658;
   --accent-top-l: #9a4e19;
   --accent-top-d: #ebb27e;
   --accent-side-l: #854113;
   --accent-side-d: #ad6d37;
-  --accent-soft-l: rgba(184, 98, 40, .11);
+  --accent-soft-l: rgba(168, 85, 30, .11);
   --accent-soft-d: rgba(222, 150, 88, .15);
-  --warn-l: #a86408;
+  --warn-l: #945704;
   --warn-d: #e5ac4c;
   --danger-l: #c83228;
   --danger-d: #f2796e;
@@ -148,7 +148,7 @@ try {
     --shadow-card: 0 1px 2px rgba(15, 23, 36, .04), 0 10px 26px -14px rgba(15, 23, 36, .1);
   }
 
-  &[data-saglayici="chatgpt"] {
+  &[data-saglayici="chatgpt"], [data-saglayici="chatgpt"] {
     --accent-l: #0d8566;
     --accent-d: #19c394;
     --accent-top-l: #086950;
@@ -159,7 +159,7 @@ try {
     --accent-soft-d: rgba(25, 195, 148, .15);
   }
 
-  &[data-saglayici="gemini"] {
+  &[data-saglayici="gemini"], [data-saglayici="gemini"] {
     --accent-l: #2563eb;
     --accent-d: #6ea3ff;
     --accent-top-l: #1d4ed8;
@@ -168,6 +168,29 @@ try {
     --accent-side-d: #467ee3;
     --accent-soft-l: rgba(37, 99, 235, .11);
     --accent-soft-d: rgba(110, 163, 255, .15);
+  }
+
+  #demo-sahne-kapsam[data-saglayici] {
+    --accent: var(--accent-l);
+    --accent-top: var(--accent-top-l);
+    --accent-side: var(--accent-side-l);
+    --accent-soft: var(--accent-soft-l);
+    @media (prefers-color-scheme: dark) {
+      --accent: var(--accent-d);
+      --accent-top: var(--accent-top-d);
+      --accent-side: var(--accent-side-d);
+      --accent-soft: var(--accent-soft-d);
+    }
+    @supports (color: light-dark(white, black)) {
+      --accent: light-dark(var(--accent-l), var(--accent-d));
+      --accent-top: light-dark(var(--accent-top-l), var(--accent-top-d));
+      --accent-side: light-dark(var(--accent-side-l), var(--accent-side-d));
+      --accent-soft: light-dark(var(--accent-soft-l), var(--accent-soft-d));
+    }
+    --oak: var(--accent);
+    --oak-top: var(--accent-top);
+    --oak-side: var(--accent-side);
+    accent-color: var(--accent);
   }
 
   @supports (color: light-dark(white, black)) {
@@ -619,13 +642,14 @@ section { margin-top: 28px; }
   border-radius: 16px; padding: 30px 28px; box-shadow: var(--shadow-card);
 }
 label { display: block; font-weight: 600; font-size: 13.5px; margin-bottom: 6px; color: var(--ink-2); }
-input[type=password], input[type=email], input[type=text], input[type=search], input[type=number], input[type="datetime-local"], select {
+input[type=password], input[type=email], input[type=text], input[type=search], input[type=number], input[type="datetime-local"], select, textarea {
   width: 100%; font: inherit; font-size: max(1rem, 1em); padding: 9px 12px; min-block-size: 40px;
   border-radius: var(--r-sm); border: 1px solid var(--line-strong);
   background: var(--surface-2); color: var(--ink); box-sizing: border-box;
 }
-input:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; border-color: var(--focus); }
-input:user-invalid, select:user-invalid { border-color: var(--danger); }
+textarea { resize: vertical; min-block-size: 70px; line-height: 1.45; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; border-color: var(--focus); }
+input:user-invalid, select:user-invalid, textarea:user-invalid { border-color: var(--danger); }
 .field { margin-bottom: 14px; }
 .err { color: var(--danger); margin-top: 10px; font-size: 14px; font-weight: 600; }
 
@@ -893,7 +917,13 @@ input:user-invalid, select:user-invalid { border-color: var(--danger); }
 .day.future .v { color: var(--ink-3); font-weight: 500; }
 .day.today { background: var(--surface-2); }
 .day.today .d { color: var(--ink); font-weight: 700; }
-.day.secilir { cursor: pointer; }
+.day.secilir { padding: 0; }
+.day-btn {
+  appearance: none; font: inherit; color: inherit; background: none; border: 0; width: 100%; height: 100%;
+  display: flex; flex-direction: column; justify-content: flex-end;
+  text-align: center; padding: 8px 4px 6px; border-radius: 10px; cursor: pointer;
+}
+.day-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .day.secilir:hover { background: var(--surface-2); }
 .day.secilir:hover .col { filter: brightness(1.1); }
 .day.secili { background: var(--accent-soft); outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -961,6 +991,7 @@ td a:hover { color: var(--accent-top); text-decoration: underline; }
     background: var(--surface);
     border-inline-end: 1px solid var(--line);
   }
+  .table-wrap thead th:first-child { z-index: 3; }
   .table-wrap tbody tr:hover td:first-child { background: var(--surface-2); }
   .table-wrap tfoot td:first-child { background: var(--surface-2); }
   .pay-cubuk { display: none; }
@@ -1166,7 +1197,7 @@ dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { background: rgba(7, 10, 15, .62); backdrop-filter: blur(3px); overflow: hidden; overscroll-behavior: contain; }
 dialog h2 { margin-bottom: 8px; }
 dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
-.btn-solid-danger { background: var(--danger); color: #fff; }
+.btn-solid-danger { background: #c83228; color: #fff; }
 .btn-solid-danger:hover { opacity: .92; }
 
 /* Ayarlar & Manuel Kontrol Merkezi */
@@ -1312,18 +1343,19 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 }
 
 @media (pointer: coarse) {
-  .nav a, .sgl-link, .btn, .tema-btn, .os-tabs [role="tab"], .ayar-nav a { min-block-size: 44px; }
+  .nav a, .sgl-link, .btn, .tema-btn, .os-tabs [role="tab"], .ayar-nav a, .fable-gir button { min-block-size: 44px; }
   .ofis-duraklat { min-block-size: 32px; padding: 5px 11px; }
   .ofis-duraklat::after { content: ""; position: absolute; inset: -6px -3px; }
   .arrow { width: 44px; height: 44px; }
   .rail a { width: 20px; }
   .cmd button { min-width: 88px; }
-  input[type=password], input[type=email], input[type=text], input[type=search], input[type=number], input[type="datetime-local"], select { min-block-size: 46px; }
-  .fable-gir input, .karakter-alanlar select { font-size: max(1rem, 1em); min-block-size: 44px; }
+  input[type=password], input[type=email], input[type=text], input[type=search], input[type=number], input[type="datetime-local"], select, textarea { min-block-size: 46px; }
+  .fable-gir input, .karakter-alanlar select, .kilit-form select { font-size: max(1rem, 1em); min-block-size: 44px; }
 }
 .fiyat-arama { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
 .fiyat-arama input[type=search] { flex: 1 1 240px; min-width: 180px; }
-.fiyat-kaydir thead { position: sticky; inset-block-start: 0; z-index: 1; background: var(--surface); }
+.fiyat-kaydir thead { position: sticky; inset-block-start: 0; z-index: 2; background: var(--surface); }
+.fiyat-kaydir thead th:first-child { z-index: 4; }
 
 @media (max-width: 980px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1379,6 +1411,8 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
   .legend .only-sm { display: inline-flex; }
   .days { gap: 4px; height: 188px; }
   .day { padding: 6px 2px 4px; }
+  .day.secilir { padding: 0; }
+  .day-btn { padding: 6px 2px 4px; }
   .day .v { font-size: 11px; letter-spacing: -0.01em; }
   .day .d { font-size: 11.5px; padding-top: 5px; }
   .day .d span { display: block; }
@@ -1586,7 +1620,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 const nf = new Intl.NumberFormat("tr-TR");
 const usd0 = new Intl.NumberFormat("tr-TR", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 const usd2 = new Intl.NumberFormat("tr-TR", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const money = (v) => (v < 100 ? usd2 : usd0).format(v);
+const money = (v) => { const n = Number.isFinite(v) ? v : 0; return (Math.abs(n) < 100 ? usd2 : usd0).format(n); };
 let AKTIF_TZ = "Europe/Istanbul";
 let PANO_BASLIK = "Token Panosu";
 let SON_AYAR = null;
@@ -1665,13 +1699,35 @@ function aktifSaglayici() {
 function saglayiciBilgi(id) {
   return SAGLAYICILAR.find((x) => x.id === id) || SAGLAYICILAR[0];
 }
-function urlKur(yol, { h, sgl } = {}) {
+function urlKur(yol, { h, sgl, havuz } = {}) {
   const sp = new URLSearchParams();
   const s = sgl !== undefined ? sgl : aktifSaglayici();
   if (s && s !== varsayilanSaglayici()) sp.set("saglayici", s);
   if (h) sp.set("h", String(h));
+  if (havuz && s === "gemini") sp.set("havuz", String(havuz));
   const q = sp.toString();
   return q ? `${yol}?${q}` : yol;
+}
+function onayIste({ baslik, metin, onayEtiket = "Sil", tehlike = true }) {
+  return new Promise((coz) => {
+    const dlg = document.createElement("dialog");
+    dlg.innerHTML = `<form method="dialog">
+      <h2>${esc(baslik)}</h2>
+      <p>${esc(metin)}</p>
+      <div class="actions">
+        <button type="submit" value="iptal" class="btn btn-plain">Vazgeç</button>
+        <button type="submit" value="onay" class="btn ${tehlike ? "btn-solid-danger" : "btn-ink"}">${esc(onayEtiket)}</button>
+      </div>
+    </form>`;
+    document.body.appendChild(dlg);
+    dlg.addEventListener("close", () => {
+      const sonuc = dlg.returnValue === "onay";
+      dlg.remove();
+      coz(sonuc);
+    });
+    dlg.addEventListener("click", (ev) => { if (ev.target === dlg) dlg.close("iptal"); });
+    dlg.showModal();
+  });
 }
 const MODEL_AD_HARITASI = {
   "agy-gemini": "Gemini 4 Argon",
@@ -1801,7 +1857,7 @@ function cihazIkiliRozetHTML(c) {
   const calisan = paketNormalizeUI(c && c.calisan_paket);
   const ver = c && c.client_ver ? `v${c.client_ver}` : "";
   if (calisan && calisan === izin) {
-    return `<span class="pill pill-ok" data-ikili-rozet="${esc(c.id || "")}" title="Mühürlü gönderici ikilisi yalnızca seçili sağlayıcıların kodunu barındırır">${ICON.shield}<span>İkili: ${esc(ver || "v41")} · ${esc(paketEtiketUI(izin))}</span></span>`;
+    return `<span class="pill pill-ok" data-ikili-rozet="${esc(c.id || "")}" title="Mühürlü gönderici ikilisi yalnızca seçili sağlayıcıların kodunu barındırır">${ICON.shield}<span>İkili: ${esc(ver || "v42")} · ${esc(paketEtiketUI(izin))}</span></span>`;
   }
   if (calisan && calisan !== izin) {
     return `<span class="pill" data-ikili-rozet="${esc(c.id || "")}" title="Gönderici bir sonraki döngüde ikilisini otomatik değiştirecek"><span>İkili: ${esc(ver || "?")} · Güncelleniyor → ${esc(izin)}</span></span>`;
@@ -1857,7 +1913,7 @@ function cihazIzinBagla(kapsam, endpoint, sonrasi) {
         const r = await api(endpoint, { method: "POST", body: JSON.stringify({ device_id: id, izinli_saglayici: yeniPaket }) });
         const etkin = (r && r.izinli_saglayici) || yeniPaket;
         durumYaz(dr, `Kaydedildi (${paketEtiketUI(etkin)}). Gönderici bir sonraki döngüde ikilisini otomatik değiştirecek (→ ${etkin}).`);
-        const rozet = $(`[data-ikili-rozet="${id}"]`);
+        const rozet = $(`[data-ikili-rozet="${CSS.escape(id)}"]`);
         if (rozet) {
           rozet.className = "pill";
           rozet.innerHTML = `<span>İzin: ${esc(paketEtiketUI(etkin))} · Güncelleniyor → ${esc(etkin)}</span>`;
@@ -1867,6 +1923,55 @@ function cihazIzinBagla(kapsam, endpoint, sonrasi) {
         durumYaz(dr, er.message, true);
       }
       if (btn) btn.disabled = false;
+    };
+  });
+}
+
+const BILDIRIM_MOD_SECENEKLERI = [
+  { id: "kullandikca", ad: "Kullandıkça bildir", aciklama: "Pay dolduğunda ve kullanmaya devam ettikçe bildirim gelir." },
+  { id: "tek", ad: "Aşınca tek sefer bildir", aciklama: "Pay aşıldığında o hafta yalnızca bir kez bildirim gelir." },
+  { id: "kapali", ad: "Bildirim kapalı", aciklama: "Bu bilgisayara limit aşımı bildirimi hiç gönderilmez." },
+];
+function bildirimModNormalizeUI(v) {
+  const s = String(v || "").trim().toLowerCase();
+  return BILDIRIM_MOD_SECENEKLERI.some((x) => x.id === s) ? s : "kullandikca";
+}
+function cihazBildirimDuzenleyiciHTML(c) {
+  const secili = bildirimModNormalizeUI(c && c.bildirim_mod);
+  const bilgi = BILDIRIM_MOD_SECENEKLERI.find((x) => x.id === secili) || BILDIRIM_MOD_SECENEKLERI[0];
+  const selId = `bm-${esc(c.id)}`;
+  return `<div class="izin-inline-form" data-cihaz-bildirim-form="${esc(c.id)}" style="margin-top:6px">
+    <label for="${selId}" style="font-size:12px;color:var(--ink-2);font-weight:600;margin:0">Limit uyarısı:</label>
+    <select id="${selId}" data-bildirim-mod title="${esc(bilgi.aciklama)}" style="font-size:12px;padding:4px 8px;min-block-size:28px;width:auto">
+      ${BILDIRIM_MOD_SECENEKLERI.map((x) => `<option value="${x.id}"${x.id === secili ? " selected" : ""}>${esc(x.ad)}</option>`).join("")}
+    </select>
+    <span class="kayit-durum" data-cihaz-bildirim-durum style="font-size:12px" role="status" aria-live="polite"></span>
+  </div>`;
+}
+function cihazBildirimBagla(kapsam, endpoint, sonrasi) {
+  kapsam.querySelectorAll("[data-cihaz-bildirim-form]").forEach((kutu) => {
+    const sel = $("[data-bildirim-mod]", kutu);
+    const dr = $("[data-cihaz-bildirim-durum]", kutu);
+    if (!sel) return;
+    let sonMod = bildirimModNormalizeUI(sel.value);
+    sel.onchange = async () => {
+      const yeni = bildirimModNormalizeUI(sel.value);
+      const id = kutu.dataset.cihazBildirimForm;
+      sel.disabled = true;
+      durumYaz(dr, "Kaydediliyor…");
+      try {
+        const r = await api(endpoint, { method: "POST", body: JSON.stringify({ device_id: id, bildirim_mod: yeni }) });
+        sonMod = bildirimModNormalizeUI((r && r.bildirim_mod) || yeni);
+        sel.value = sonMod;
+        const opt = BILDIRIM_MOD_SECENEKLERI.find((x) => x.id === sonMod);
+        if (opt) sel.title = opt.aciklama;
+        durumYaz(dr, "Kaydedildi.");
+        if (typeof sonrasi === "function") sonrasi(sonMod);
+      } catch (er) {
+        sel.value = sonMod;
+        durumYaz(dr, er.message, true);
+      }
+      sel.disabled = false;
     };
   });
 }
@@ -2020,10 +2125,11 @@ async function isAuthed() {
 }
 
 // ---------------- cihaz eşleştirme & açık kaynak vitrin ----------------
+const temizEslesmeKodu = (k) => String(k || "").replace(/[^A-Z0-9-]/gi, "");
 const OS = {
   mac: {
     ad: "macOS",
-    kur: (k) => `curl -fsSL ${ORIGIN}/kur.sh | sh -s -- --kod ${k}`,
+    kur: (k) => `curl -fsSL ${ORIGIN}/kur.sh | sh -s -- --kod ${temizEslesmeKodu(k)}`,
     durum: "~/.token-panosu/token-panosu durum",
     gonder: "~/.token-panosu/token-panosu gonder",
     guncelle: "~/.token-panosu/token-panosu guncelle",
@@ -2032,7 +2138,7 @@ const OS = {
   },
   win: {
     ad: "Windows",
-    kur: (k) => `& ([scriptblock]::Create((irm ${ORIGIN}/kur.ps1))) -Kod ${k}`,
+    kur: (k) => `& ([scriptblock]::Create((irm ${ORIGIN}/kur.ps1))) -Kod ${temizEslesmeKodu(k)}`,
     durum: `& "$env:USERPROFILE\\.token-panosu\\token-panosu.exe" durum | Out-Host`,
     gonder: `& "$env:USERPROFILE\\.token-panosu\\token-panosu.exe" gonder | Out-Host`,
     guncelle: `& "$env:USERPROFILE\\.token-panosu\\token-panosu.exe" guncelle | Out-Host`,
@@ -2041,7 +2147,7 @@ const OS = {
   },
   linux: {
     ad: "Linux",
-    kur: (k) => `curl -fsSL ${ORIGIN}/kur.sh | sh -s -- --kod ${k}`,
+    kur: (k) => `curl -fsSL ${ORIGIN}/kur.sh | sh -s -- --kod ${temizEslesmeKodu(k)}`,
     durum: "~/.token-panosu/token-panosu durum",
     gonder: "~/.token-panosu/token-panosu gonder",
     guncelle: "~/.token-panosu/token-panosu guncelle",
@@ -2051,7 +2157,7 @@ const OS = {
 };
 const guessOS = () => /Win/.test(navigator.platform) ? "win" : /Linux/.test(navigator.platform) ? "linux" : "mac";
 function cmdBlock(text, label = "Kopyala") {
-  return `<div class="cmd"><code>${esc(text)}</code><button type="button" data-copy="${esc(text)}">${label}</button></div>`;
+  return `<div class="cmd"><code>${esc(text)}</code><button type="button" data-copy="${esc(text)}">${esc(label)}</button></div>`;
 }
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-copy]");
@@ -2154,12 +2260,12 @@ function demoVerisiUret(sgl, senaryo) {
     { id: "u-arda", ad: "Arda" },
   ];
   const cihazlar = [
-    { id: "d1000000000000000000000000000001", uye_id: "u-deniz", label: "Deniz · MacBook Pro", os: "Darwin", client_ver: 41, last_seen: simdiSn - 35, flags: [] },
-    { id: "d1000000000000000000000000000002", uye_id: "u-deniz", label: "Deniz · Mac Studio", os: "Darwin", client_ver: 41, last_seen: simdiSn - 420, flags: [] },
-    { id: "d2000000000000000000000000000002", uye_id: "u-ece", label: "Ece · ThinkPad Linux", os: "Linux", client_ver: 41, last_seen: simdiSn - 50, flags: [] },
-    { id: "d3000000000000000000000000000003", uye_id: "u-kaan", label: "Kaan · İş İstasyonu", os: "Windows", client_ver: 41, last_seen: simdiSn - 25, flags: [] },
-    { id: "d4000000000000000000000000000004", uye_id: "u-selin", label: "Selin · MacBook Air", os: "Darwin", client_ver: 41, last_seen: simdiSn - 320, flags: [] },
-    { id: "d5000000000000000000000000000005", uye_id: "u-arda", label: "Arda · Linux Masaüstü", os: "Linux", client_ver: 41, last_seen: simdiSn - 610, flags: [] },
+    { id: "d1000000000000000000000000000001", uye_id: "u-deniz", label: "Deniz · MacBook Pro", os: "Darwin", client_ver: 42, last_seen: simdiSn - 35, flags: [] },
+    { id: "d1000000000000000000000000000002", uye_id: "u-deniz", label: "Deniz · Mac Studio", os: "Darwin", client_ver: 42, last_seen: simdiSn - 420, flags: [] },
+    { id: "d2000000000000000000000000000002", uye_id: "u-ece", label: "Ece · ThinkPad Linux", os: "Linux", client_ver: 42, last_seen: simdiSn - 50, flags: [] },
+    { id: "d3000000000000000000000000000003", uye_id: "u-kaan", label: "Kaan · İş İstasyonu", os: "Windows", client_ver: 42, last_seen: simdiSn - 25, flags: [] },
+    { id: "d4000000000000000000000000000004", uye_id: "u-selin", label: "Selin · MacBook Air", os: "Darwin", client_ver: 42, last_seen: simdiSn - 320, flags: [] },
+    { id: "d5000000000000000000000000000005", uye_id: "u-arda", label: "Arda · Linux Masaüstü", os: "Linux", client_ver: 42, last_seen: simdiSn - 610, flags: [] },
   ];
   const asimMi = senaryo === "asim";
   const geceMi = senaryo === "gece";
@@ -2213,7 +2319,7 @@ function demoVerisiUret(sgl, senaryo) {
     end: haftaBas + 7 * 86400,
     current: haftaBas,
     firstData: haftaBas - 3 * 604800,
-    latest: 41,
+    latest: 42,
     uyeler,
     devices: cihazlar,
     usage,
@@ -2422,14 +2528,14 @@ async function pageLanding() {
         <a href="/kurulum" data-link>Bu Sunucuya Cihaz Bağla</a>
         <a href="${authed ? urlKur("/pano") : "/giris"}" data-link>${authed ? "Panoyu Aç" : "Panoya Giriş"}</a>
       </div>
-    </footer>`, { authed, saglayiciZorla: demoDurum.sgl });
+    </footer>`, { authed });
 
   sekmeBagla($("#kur-sekmeler"));
 
   const demoCiz = () => {
     const kutu = $("#demo-sahne-kapsam");
     if (!kutu) return;
-    document.documentElement.dataset.saglayici = demoDurum.sgl;
+    kutu.dataset.saglayici = demoDurum.sgl;
     const d = demoVerisiUret(demoDurum.sgl, demoDurum.senaryo);
     const sb = saglayiciBilgi(d.saglayici);
     const perDev = new Map(d.devices.map((x) => [x.id, sumZero()]));
@@ -2444,7 +2550,7 @@ async function pageLanding() {
     const groups = gruplar(d, perDev);
     const maxUsd = Math.max(...groups.map((g) => g.usd), 0);
     const asanlar = payAsanlar(d, groups);
-    const payMap = grupPaylari(groups, d.ayar);
+    const payMap = grupPaylari(groups, d.ayar, d.saglayici);
     const pct = d.limit.pct;
     const cpct = Number.isFinite(d.limit.cpct) ? d.limit.cpct : null;
     const devGrp = new Map();
@@ -2633,7 +2739,7 @@ function pageYoneticiGerekli(aktif) {
 }
 
 function sifreGosterDugmesi(inputId) {
-  return `<button type="button" class="btn btn-plain btn-sm sifre-goster" data-goster="${inputId}" aria-pressed="false" aria-controls="${inputId}" aria-describedby="${inputId}-uyari">Göster</button><span id="${inputId}-uyari" class="visually-hidden">Dikkat: şifren ekranda düz metin olarak görünür.</span>`;
+  return `<button type="button" class="btn btn-plain btn-sm sifre-goster" data-goster="${inputId}" aria-controls="${inputId}" aria-describedby="${inputId}-uyari">Göster</button><span id="${inputId}-uyari" class="visually-hidden">Dikkat: şifren ekranda düz metin olarak görünür.</span>`;
 }
 function sifreGosterBagla() {
   document.querySelectorAll("[data-goster]").forEach((b) => {
@@ -2642,7 +2748,6 @@ function sifreGosterBagla() {
       if (!i) return;
       const ac = i.type === "password";
       i.type = ac ? "text" : "password";
-      b.setAttribute("aria-pressed", String(ac));
       b.textContent = ac ? "Gizle" : "Göster";
     };
   });
@@ -2893,7 +2998,7 @@ async function pageKullanicilar(sonEklenen = null) {
       const k = kul(b.dataset.kDuzenle);
       const dlg = document.createElement("dialog");
       dlg.setAttribute("aria-labelledby", "kd-b");
-      dlg.style.maxWidth = "720px";
+      dlg.style.maxWidth = "min(720px, calc(100dvw - 24px))";
       dlg.innerHTML = `<h2 id="kd-b">${esc(k.ad || "@" + k.kullanici_adi)} düzenle</h2>
         <form id="f-kd" method="POST" action="/api/yonetim/kullanici">
           ${kullaniciFormAlanlari("kd", k, uyeler)}
@@ -2974,7 +3079,8 @@ async function pageHesabim() {
             <button type="submit" class="btn btn-plain btn-sm">Adı kaydet</button></form>
             <small class="muted">${[c.os, c.client_ver ? `v${c.client_ver}` : "", c.id.slice(0, 8)].filter(Boolean).map(esc).join(" · ")}${OTURUM.gor.size || OTURUM.admin ? ` · <a href="${urlKur(`/pano/bilgisayar/${c.id}`)}" data-link>Ayrıntı →</a>` : ""}</small>
             <div style="margin-top:6px">${cihazIkiliRozetHTML(c)}</div>
-            ${cihazIzinDuzenleyiciHTML(c)}</th>
+            ${cihazIzinDuzenleyiciHTML(c)}
+            ${cihazBildirimDuzenleyiciHTML(c)}</th>
           <td class="muted">${esc(ago(c.last_seen, h.now).t)}${ozel ? `<br><span class="warn">Özel betik — Terminal'de onarın</span>` : guncelDegil ? `<br><span class="warn">Güncel değil (v${c.client_ver} → v${h.latest})</span>` : ""}</td>
           <td><div style="display:flex;gap:6px;flex-wrap:wrap">${(ozel || guncelDegil) ? `<button type="button" class="btn btn-plain btn-sm" data-onar-kopyala="${esc(onarKomut)}" title="Terminal/PowerShell onarım komutunu kopyala">Onar komutu</button>` : ""}<button type="button" class="btn btn-danger btn-sm" data-cihaz-sil="${esc(c.id)}" data-cihaz-etiket="${esc(c.label)}">Kaldır</button></div></td>
         </tr>`;
@@ -3013,6 +3119,7 @@ async function pageHesabim() {
   sifreGosterBagla();
   onarKopyalaBagla();
   cihazIzinBagla(document, "/api/hesap/cihaz-izin");
+  cihazBildirimBagla(document, "/api/hesap/cihaz-bildirim");
 
   $("#f-profil").onsubmit = async (e) => {
     e.preventDefault();
@@ -3073,7 +3180,7 @@ async function pageHesabim() {
     if (kalan <= 0) { box.innerHTML = `<p class="warn" style="margin:0">Kodun süresi doldu. Yeni kod üret.</p>`; bekleyenKod = null; return; }
     const o = OS[$("#kd-os").value];
     const izinEtiket = paketEtiketUI(bekleyenKod.izinli_saglayici);
-    box.innerHTML = `<p><b>${esc(bekleyenKod.label)}</b> için kod <span class="code">${bekleyenKod.code}</span> <span class="muted">(${Math.floor(kalan / 60)}:${String(kalan % 60).padStart(2, "0")} kaldı · İkili: ${esc(izinEtiket)})</span></p><p class="muted">${esc(o.not)}</p>${cmdBlock(o.kur(bekleyenKod.code))}`;
+    box.innerHTML = `<p><b>${esc(bekleyenKod.label)}</b> için kod <span class="code">${esc(bekleyenKod.code)}</span> <span class="muted">(${Math.floor(kalan / 60)}:${String(kalan % 60).padStart(2, "0")} kaldı · İkili: ${esc(izinEtiket)})</span></p><p class="muted">${esc(o.not)}</p>${cmdBlock(o.kur(bekleyenKod.code))}`;
   };
   $("#kd-os").onchange = kodCiz;
   $("#f-kod").onsubmit = async (e) => {
@@ -3111,7 +3218,7 @@ async function loadWeek() {
   else if (res && res.saglayiciOzeti && !sonSaglayiciOzeti) sonSaglayiciOzeti = res.saglayiciOzeti;
   return res;
 }
-function weekHeader(d, title, base) {
+function weekHeader(d, title, base, ek = {}) {
   const isCurrent = d.start === d.current;
   const weeks = (d.weeks || []).slice(-12);
   if (!weeks.find((w) => w.start === d.start)) weeks.push({ start: d.start, usd: 0 });
@@ -3119,15 +3226,18 @@ function weekHeader(d, title, base) {
   const max = Math.max(...weeks.map((w) => w.usd), 0.01);
   const sgl = d.saglayici || aktifSaglayici();
   const sb = saglayiciBilgi(sgl);
-  const link = (s) => urlKur(base, { h: s === d.current ? null : s, sgl });
-  const prev = d.start - 604800, next = d.start + 604800;
+  const link = (s) => urlKur(base, { h: s === d.current ? null : s, sgl, ...ek });
+  const idx = weeks.findIndex((w) => w.start === d.start);
+  const prev = idx > 0 ? weeks[idx - 1].start : d.start - 604800;
+  const next = idx >= 0 && idx < weeks.length - 1 ? weeks[idx + 1].start : d.end;
+  const prevYok = prev < d.firstData;
   return `<div class="weekhead"><div>
       <div class="range"><span class="pill pill-accent">${ICON[sb.id]}<span>${esc(sb.ad)}</span></span><span>${dLong(d.start)} ${wd(d.start)} ${hm(d.start)} – ${dLong(d.end)} ${wd(d.end)} ${hm(d.end)}${isCurrent ? " · Bu hafta" : ""}</span></div>
       <h1>${title}</h1></div>
     <nav class="weeknav" aria-label="Haftalar">
-      <a class="arrow" href="${link(prev)}" data-link aria-label="Önceki hafta" ${prev < d.firstData ? 'aria-disabled="true"' : ""}>${ICON.left}</a>
+      ${prevYok ? `<span class="arrow" aria-disabled="true" title="İlk veri haftası">${ICON.left}</span>` : `<a class="arrow" href="${link(prev)}" data-link aria-label="Önceki hafta">${ICON.left}</a>`}
       <div class="rail">${weeks.map((w) => `<a href="${link(w.start)}" data-link aria-current="${w.start === d.start}" style="height:${Math.max(6, (w.usd / max) * 100)}%" title="${dShort(w.start)} haftası: ${money(w.usd)}" aria-label="${dShort(w.start)} haftası, ${money(w.usd)}"></a>`).join("")}</div>
-      <a class="arrow" href="${link(next)}" data-link aria-label="Sonraki hafta" ${isCurrent ? 'aria-disabled="true"' : ""}>${ICON.right}</a>
+      ${isCurrent ? `<span class="arrow" aria-disabled="true" title="Bu hafta">${ICON.right}</span>` : `<a class="arrow" href="${link(next)}" data-link aria-label="Sonraki hafta">${ICON.right}</a>`}
     </nav></div>`;
 }
 function dayBars(d, rows, secili) {
@@ -3145,11 +3255,19 @@ function dayBars(d, rows, secili) {
     const tip = [...x.by.entries()].sort((a, b) => b[1] - a[1]).map(([id, v]) => `${esc(labels.get(id) || "?")}: ${money(v)}`).join("<br>");
     const side = x.i < 2 ? "l" : x.i > 4 ? "r" : "";
     const secim = secili !== undefined && !future;
-    return `<div class="day ${future ? "future" : ""} ${today ? "today" : ""} ${secim ? "secilir" : ""} ${secili === x.i ? "secili" : ""}" role="listitem" tabindex="0"${secim ? ` data-gun="${x.i}" aria-pressed="${secili === x.i}"` : ""} aria-label="${wd(t)} ${dShort(t)}: ${future ? "henüz başlamadı" : money(x.s.usd)}${secim ? ", limit panelini bu güne kadar göstermek için seç" : ""}">
-      ${tip && !future ? `<div class="tip ${side}" aria-hidden="true">${tip}<br><span style="opacity:.7">${short(x.s.tok)} token</span></div>` : ""}
-      <div class="v">${future ? "–" : money(x.s.usd)}</div>
+    const tipHtml = tip && !future ? `<div class="tip ${side}" aria-hidden="true">${tip}<br><span style="opacity:.7">${short(x.s.tok)} token</span></div>` : "";
+    const govdeHtml = `<div class="v">${future ? "–" : money(x.s.usd)}</div>
       <div class="col" style="height:${future ? 0 : (x.s.usd / max) * 70}%"></div>
-      <div class="d"><span>${wd(t)}</span> <span>${dShort(t)}</span></div></div>`;
+      <div class="d"><span>${wd(t)}</span> <span>${dShort(t)}</span></div>`;
+    const aria = `${wd(t)} ${dShort(t)}: ${future ? "henüz başlamadı" : money(x.s.usd)}${secim ? ", limit panelini bu güne kadar göstermek için seç" : ""}`;
+    if (secim) {
+      return `<div class="day ${today ? "today" : ""} secilir ${secili === x.i ? "secili" : ""}" role="listitem">
+        ${tipHtml}
+        <button type="button" class="day-btn" data-gun="${x.i}" aria-pressed="${secili === x.i}" aria-label="${esc(aria)}">${govdeHtml}</button></div>`;
+    }
+    return `<div class="day ${future ? "future" : ""} ${today ? "today" : ""}" role="listitem" aria-label="${esc(aria)}">
+      ${tipHtml}
+      ${govdeHtml}</div>`;
   }).join("")}</div>`;
 }
 // API karşılığı ikinci sütunda: dar ekranda yana kaydırmadan görünür
@@ -3174,17 +3292,43 @@ function box(x, y, z, w, d, h, top, left, right) {
           <polygon points="${pts([[x + w, y, z], [x + w, y + d, z], [x + w, y + d, z + h], [x + w, y, z + h]])}" fill="${right}"/>
           <polygon points="${pts([[x, y, z + h], [x + w, y, z + h], [x + w, y + d, z + h], [x, y + d, z + h]])}" fill="${top}"/>`;
 }
+function cihazOfisListesi(dev) {
+  if (dev && Array.isArray(dev.kayitliOfisler)) return dev.kayitliOfisler;
+  const pak = paketNormalizeUI(dev && dev.izinli_saglayici) || "cgm";
+  const out = [];
+  if (pak.includes("c")) out.push("claude");
+  if (pak.includes("g")) out.push("chatgpt");
+  if (pak.includes("m")) out.push("gemini");
+  return out.length ? out : ["claude", "chatgpt", "gemini"];
+}
+const cihazOfisteMi = (dev, sgl) => cihazOfisListesi(dev).includes(sgl);
+const ayriHesapMi = (dev, sgl) => !!(sgl && Array.isArray(dev && dev.flags) && dev.flags.some((f) => f && f.k === "farkli_hesap_" + sgl));
+const ayriHesapGrubuMu = (g, sgl) => !!(sgl && g && g.devs && g.devs.length && g.devs.every((dv) => ayriHesapMi(dv, sgl)));
+
 // Üyeler: limit üyeler arasında eşit ya da özel ağırlıkla bölünür. Üyesi olmayan bilgisayar kendi adıyla tek kişilik grup sayılır.
-// Her ofisin kendi üye listesi vardır: elle seçildiyse o liste; otomatikse Claude'da herkes,
-// ChatGPT/Gemini'de son haftalarda o sağlayıcıyı kullanmış bilgisayarların sahipleri.
+// Her ofisin kendi üye ve bilgisayar kapsamı vardır: yalnızca o ofise kayıtlı bilgisayarlar masaya bağlanır.
 function gruplar(d, perDev, { tumu = false } = {}) {
+  const sgl = d.saglayici || "claude";
+  const canliSet = tumu ? new Set() : liveSetOf(d);
   const m = new Map((d.uyeler || []).map((u) => [u.id, { id: u.id, ad: u.ad, uye: true, devs: [] }]));
   const out = [...m.values()];
-  for (const dev of d.devices) {
+  for (const dev of d.devices || []) {
+    if (!tumu && !cihazOfisteMi(dev, sgl)) continue;
     const g = m.get(dev.uye_id);
     if (g) g.devs.push(dev); else out.push({ id: "c:" + dev.id, ad: dev.label, uye: false, devs: [dev] });
   }
-  for (const g of out) g.usd = g.devs.reduce((a, x) => a + (perDev?.get(x.id)?.usd || 0), 0);
+  for (const g of out) {
+    if (!tumu && g.devs.length > 1) {
+      g.devs.sort((a, b) => {
+        const ca = canliSet.has(a.id) ? 1 : 0, cb = canliSet.has(b.id) ? 1 : 0;
+        if (cb !== ca) return cb - ca;
+        const ua = perDev?.get(a.id)?.usd || 0, ub = perDev?.get(b.id)?.usd || 0;
+        if (ub !== ua) return ub - ua;
+        return (b.last_seen || 0) - (a.last_seen || 0);
+      });
+    }
+    g.usd = g.devs.reduce((a, x) => a + (perDev?.get(x.id)?.usd || 0), 0);
+  }
   if (tumu) return out;
   return ofisUyeleriSec(d, out);
 }
@@ -3198,25 +3342,28 @@ function ofisKullananlar(d) {
 function ofisUyeleriSec(d, out) {
   const liste = d.ayar && Array.isArray(d.ayar.ofisUyeler) ? d.ayar.ofisUyeler : null;
   if (liste) return out.filter((g) => liste.includes(g.id));
-  if ((d.saglayici || "claude") === "claude") return out;
+  const sgl = d.saglayici || "claude";
+  if (sgl === "claude") return out.filter((g) => g.devs.length > 0);
   const kullanan = ofisKullananlar(d);
-  return out.filter((g) => g.devs.some((dv) => kullanan.has(dv.id)));
+  return out.filter((g) => g.devs.some((dv) => kullanan.has(dv.id) || !cihazOfisListesi(dv).includes("claude")));
 }
-function grupPaylari(groups, ayar) {
+function grupPaylari(groups, ayar, sgl = null) {
   const m = new Map();
   const n = groups.length;
   if (!n) return m;
-  const esit = 100 / n;
+  const ortaklar = sgl ? groups.filter((g) => !ayriHesapGrubuMu(g, sgl)) : groups;
+  const esit = ortaklar.length ? 100 / ortaklar.length : 0;
   if (!ayar || ayar.payModu !== "ozel") {
-    for (const g of groups) m.set(g.id, esit);
+    for (const g of groups) m.set(g.id, sgl && ayriHesapGrubuMu(g, sgl) ? 0 : esit);
     return m;
   }
   const ag = groups.map((g) => {
+    if (sgl && ayriHesapGrubuMu(g, sgl)) return 0;
     const v = ayar.ozelPaylar ? Number(ayar.ozelPaylar[g.id]) : NaN;
     return Number.isFinite(v) && v >= 0 ? v : esit;
   });
   const top = ag.reduce((a, b) => a + b, 0);
-  groups.forEach((g, i) => m.set(g.id, top > 0 ? (ag[i] / top) * 100 : esit));
+  groups.forEach((g, i) => m.set(g.id, top > 0 ? (ag[i] / top) * 100 : (sgl && ayriHesapGrubuMu(g, sgl) ? 0 : esit)));
   return m;
 }
 
@@ -3956,12 +4103,17 @@ function officeScene(d, groups, perDev, liveSet, maxUsd, asanlar = new Map(), op
     if (tvX > 1.8 && tvX + 1.7 < W - 2) {
       g += `<polygon points="${pts([[tvX, 0, 1.25], [tvX + 1.65, 0, 1.25], [tvX + 1.65, 0, 2.12], [tvX, 0, 2.12]])}" fill="#141a1d" stroke="#3c4b4f" stroke-width=".8"/>`;
       g += `<polygon points="${pts([[tvX + 0.07, 0, 1.32], [tvX + 1.58, 0, 1.32], [tvX + 1.58, 0, 2.05], [tvX + 0.07, 0, 2.05]])}" fill="#0c1317"/>`;
-      const oran = limitPct !== null ? Math.min(1, Math.max(0.04, limitPct / 100)) : 0.15;
-      const barRenk = limitPct !== null && limitPct >= 85 ? "#f0786d" : limitPct !== null && limitPct >= 65 ? "#e0a64a" : "#67c1e3";
+      const tv3pPct = limitPct === null && d.saglayici === "gemini" && d.limit && Number.isFinite(d.limit.cpct) ? d.limit.cpct : null;
+      const tvEtkinPct = limitPct !== null ? limitPct : tv3pPct;
+      const oran = tvEtkinPct !== null ? Math.min(1, Math.max(0.04, tvEtkinPct / 100)) : 0.15;
+      const barRenk = limitPct !== null
+        ? (limitPct >= 85 ? "#f0786d" : limitPct >= 65 ? "#e0a64a" : "#67c1e3")
+        : (tv3pPct !== null ? "#a78bfa" : "#67c1e3");
+      const tvYazi = limitPct !== null ? "LİMİT %" + Math.round(limitPct) : tv3pPct !== null ? "3P %" + Math.round(tv3pPct) : "PANO";
       g += `<polygon points="${pts([[tvX + 0.16, 0, 1.48], [tvX + 1.48, 0, 1.48], [tvX + 1.48, 0, 1.62], [tvX + 0.16, 0, 1.62]])}" fill="#1f2a2e"/>`;
       g += `<polygon points="${pts([[tvX + 0.16, 0, 1.48], [tvX + 0.16 + 1.32 * oran, 0, 1.48], [tvX + 0.16 + 1.32 * oran, 0, 1.62], [tvX + 0.16, 0, 1.62]])}" fill="${barRenk}"/>`;
       const [tx, ty] = iso(tvX + 0.82, 0, 1.82);
-      g += `<g transform="matrix(0.866 0.5 0 1 ${tx.toFixed(1)} ${ty.toFixed(1)})"><text x="0" y="0" text-anchor="middle" fill="#cfe2e8" font-size="8" font-weight="700">${limitPct !== null ? "LİMİT %" + Math.round(limitPct) : "PANO"}</text></g>`;
+      g += `<g transform="matrix(0.866 0.5 0 1 ${tx.toFixed(1)} ${ty.toFixed(1)})"><text x="0" y="0" text-anchor="middle" fill="#cfe2e8" font-size="8" font-weight="700">${tvYazi}</text></g>`;
     }
   }
 
@@ -4157,6 +4309,9 @@ function officeScene(d, groups, perDev, liveSet, maxUsd, asanlar = new Map(), op
   }
 
   // Çalışma masaları, çok renkli kod ekranları, ergonomik sandalyeler
+  const sglOfis = d.saglayici || "claude";
+  const hLinkParam = d.start === d.current ? null : d.start;
+  const cihazDetayUrl = (devId) => urlKur(`/pano/bilgisayar/${devId}`, { h: hLinkParam, sgl: sglOfis });
   const labels = [];
   desks.forEach((q, dIdx) => {
     const { grp, x, y, dw, cx } = q;
@@ -4164,7 +4319,7 @@ function officeScene(d, groups, perDev, liveSet, maxUsd, asanlar = new Map(), op
     const ilk = devs[0];
     const herhangiAcik = devs.some((dv) => liveSet.has(dv.id));
     const demoAttr = demoMu ? ` data-demo-grp="${esc(grp.id)}"` : "";
-    let s = ilk ? `<g class="desk-hit" data-dev="${ilk.id}"${demoAttr}>` : "<g>";
+    let s = ilk ? `<g class="desk-hit" data-dev="${ilk.id}"${demoMu ? "" : ` data-url="${esc(cihazDetayUrl(ilk.id))}"`}${demoAttr}>` : "<g>";
     // Masa ayakları + tabla + masa matı
     s += box(x + 0.04, y + 0.04, 0, 0.1, DD - 0.08, 0.73, "#2b3338", "#1f2529", "#262d32");
     s += box(x + dw - 0.14, y + 0.04, 0, 0.1, DD - 0.08, 0.73, "#2b3338", "#1f2529", "#262d32");
@@ -4186,7 +4341,7 @@ function officeScene(d, groups, perDev, liveSet, maxUsd, asanlar = new Map(), op
     devs.slice(0, 3).forEach((dev, j) => {
       const on = liveSet.has(dev.id);
       const mw = k === 1 ? 0.98 : 0.72, mx = k === 1 ? x + (dw - mw) / 2 : x + 0.2 + j * 0.8;
-      let m = `<g class="desk-hit" data-dev="${dev.id}"${demoAttr}><title>${esc(dev.label)}</title>`;
+      let m = `<g class="desk-hit" data-dev="${dev.id}"${demoMu ? "" : ` data-url="${esc(cihazDetayUrl(dev.id))}"`}${demoAttr}><title>${esc(dev.label)}</title>`;
       m += box(mx + mw / 2 - 0.12, y + 0.16, 0.81, 0.24, 0.16, 0.02, "#2f373b", "#232a2d", "#293135");
       m += box(mx + mw / 2 - 0.04, y + 0.19, 0.83, 0.08, 0.08, 0.15, "#434e53", "#2f373b", "#394347");
       m += box(mx, y + 0.14, 0.98, mw, 0.06, 0.54, "#2f373b", "#1e2427", "#262d31");
@@ -4238,7 +4393,6 @@ function officeScene(d, groups, perDev, liveSet, maxUsd, asanlar = new Map(), op
     anahtar: `${d.saglayici || "claude"}|${W.toFixed(2)}|${D.toFixed(2)}|${compact}|${groups.map((x) => x.id).join(",")}|${JSON.stringify(ofisAyar)}`,
   };
 
-  const sglOfis = d.saglayici || "claude";
   const durumOf = (dev) => {
     const on = liveSet.has(dev.id), a = ago(dev.last_seen, d.now);
     return { on, a, state: isSus(dev, sglOfis) ? "bad" : on ? "on" : a.stale ? "stale" : "idle" };
@@ -4278,26 +4432,293 @@ function officeScene(d, groups, perDev, liveSet, maxUsd, asanlar = new Map(), op
       if (demoMu) {
         return `<button type="button" class="desk-label" data-demo-grp="${esc(grp.id)}" ${veriAttr} title="${esc(ipucu)}" aria-label="${esc(grp.ad)}, ${money(grp.usd)}, ${esc(status)}" style="${pos}">${icHtml}</button>`;
       }
-      return `<a class="desk-label" href="/pano/bilgisayar/${dev.id}${location.search}" data-link ${veriAttr} title="${esc(ipucu)}" aria-label="${esc(grp.ad)}, ${money(grp.usd)}, ${esc(status)}" style="${pos}">${icHtml}</a>`;
+      return `<a class="desk-label" href="${esc(cihazDetayUrl(dev.id))}" data-link ${veriAttr} title="${esc(ipucu)}" aria-label="${esc(grp.ad)}, ${money(grp.usd)}, ${esc(status)}" style="${pos}">${icHtml}</a>`;
     }
     const cihazOzet = devs.map((dev) => `${dev.label} (${money(perDev.get(dev.id)?.usd || 0)})`).join(", ");
     const ipucu = `${grp.ad} · ${money(grp.usd)} · ${devs.length} bilgisayar: ${cihazOzet} · ${status}`;
     if (demoMu) {
       return `<button type="button" class="desk-label multi" data-demo-grp="${esc(grp.id)}" ${veriAttr} title="${esc(ipucu)}" aria-label="${esc(grp.ad)}, ${money(grp.usd)}, ${devs.length} bilgisayar" style="${pos}">${icHtml}</button>`;
     }
-    return `<a class="desk-label multi" href="/pano/bilgisayar/${devs[0].id}${location.search}" data-link ${veriAttr} title="${esc(ipucu)}" aria-label="${esc(grp.ad)}, ${money(grp.usd)}, ${devs.length} bilgisayar" style="${pos}">${icHtml}</a>`;
+    return `<a class="desk-label multi" href="${esc(cihazDetayUrl(devs[0].id))}" data-link ${veriAttr} title="${esc(ipucu)}" aria-label="${esc(grp.ad)}, ${money(grp.usd)}, ${devs.length} bilgisayar" style="${pos}">${icHtml}</a>`;
   }).join("");
   const molaYazi = vakit.uykuVakti ? "Oturan: çalışıyor · Diğerleri: uykuda" : "Oturan: çalışıyor · Gezen: mola";
-  const dayakYazi = asanlar.size && ofisAyar.dayakAktif !== false ? `<span>Payı aşana müdahale var</span>` : "";
-  const ayarDugme = demoMu ? "" : `<a href="${urlKur("/pano/ayarlar/ofis")}" data-link class="ofis-duraklat" style="text-decoration:none">Ayarlar</a>`;
+  const bostaMudahaleEdenVar = !vakit.uykuVakti && groups.some((g) => !asanlar.has(g.id) && !g.devs.some((dv) => liveSet.has(dv.id)));
+  const dayakYazi = asanlar.size && ofisAyar.dayakAktif !== false && bostaMudahaleEdenVar ? `<span>Payı aşana müdahale var</span>` : "";
+  const ayarDugme = demoMu || !ofisYonetebilir(sglOfis) ? "" : `<a href="${urlKur("/pano/ayarlar/ofis", { sgl: sglOfis })}" data-link class="ofis-duraklat" style="text-decoration:none">Ayarlar</a>`;
   const altIpucu = demoMu
     ? `<span class="hide-sm">Masaya veya kişiye${ofisAyar.kediAktif === false ? "" : "/kediye"} tıkla: canlı tepki</span>`
     : `<span class="hide-sm">Masaya tıkla: detay · Kişiye${ofisAyar.kediAktif === false ? "" : "/kediye"} tıkla: tepki</span>`;
   return `<section class="office-stage${OFIS.duraklatildi ? " duraklatildi" : ""}" data-ofis="${esc(sglOfis)}" aria-labelledby="h-ofis">
-    <div class="office-topbar"><h2 id="h-ofis"><i class="ofis-rozet" aria-hidden="true"></i><span>${esc(tema.ad)}</span><span class="hide-xs"> · Canlı Simülasyon</span></h2><div class="office-topbar-sag"><small>${groups.length} masa · ${groups.reduce((a, g) => a + g.devs.length, 0)} bilgisayar</small><span class="ofis-aksiyonlar"><button type="button" class="ofis-duraklat ofis-yakin-btn" id="ofis-yakin" aria-pressed="${OFIS.yakin ? "true" : "false"}">${OFIS.yakin ? "Sığdır" : "Yakınlaştır"}</button>${ayarDugme}<button type="button" class="ofis-duraklat" id="ofis-duraklat">${OFIS.duraklatildi ? "Oynat" : "Duraklat"}</button></span></div></div>
+    <div class="office-topbar"><h2 id="h-ofis"><i class="ofis-rozet" aria-hidden="true"></i><span>${esc(tema.ad)}</span><span class="hide-xs"> · Canlı Simülasyon</span></h2><div class="office-topbar-sag"><small>${groups.length} masa · ${groups.reduce((a, g) => a + g.devs.length, 0)} bilgisayar</small><span class="ofis-aksiyonlar"><button type="button" class="ofis-duraklat ofis-yakin-btn" id="ofis-yakin" aria-pressed="${OFIS.yakin ? "true" : "false"}">Yakınlaştır</button>${ayarDugme}<button type="button" class="ofis-duraklat" id="ofis-duraklat" aria-pressed="${OFIS.duraklatildi ? "true" : "false"}">Duraklat</button></span></div></div>
     <div class="office-cerceve${OFIS.yakin ? " yakin" : ""}" id="ofis-cerceve"><div class="office${groups.length > 5 ? " many" : ""}">${svg}${lbl}<div class="ofis-balonlar" aria-hidden="true"></div></div></div>
-    <div class="legend"><span><i style="background:var(--screen-on)"></i>Ekran açık (son 15 dk)</span><span><i style="background:#fff;box-shadow:inset 0 0 0 1px var(--line)"></i>Kâğıt yığını: harcama</span><span>${molaYazi}</span>${dayakYazi}<span class="only-sm"><i class="dot stale"></i>Veri gelmiyor</span>${d.devices.some((x) => isSus(x, sglOfis)) ? `<span><i class="dot bad"></i>Şüpheli uyarı</span>` : ""}${altIpucu}</div>
+    <div class="legend"><span><i style="background:var(--screen-on)"></i>Ekran açık (son 15 dk)</span><span><i style="background:#fff;box-shadow:inset 0 0 0 1px var(--line)"></i>Kâğıt yığını: harcama</span><span>${molaYazi}</span>${dayakYazi}<span class="only-sm"><i class="dot stale"></i>Veri gelmiyor</span>${(d.devices || []).some((x) => cihazOfisteMi(x, sglOfis) && isSus(x, sglOfis)) ? `<span><i class="dot bad"></i>Şüpheli uyarı</span>` : ""}${altIpucu}</div>
   </section>`;
+}
+
+function dilimBirlestirUI(saatlikSatirlar, besDkSatirlar, ortakCihazSet, modelUygun = null) {
+  const saatlikMap = new Map();
+  for (const r of saatlikSatirlar || []) {
+    if (!r || !ortakCihazSet.has(r.device_id) || !Number.isFinite(r.hour) || !Number.isFinite(r.usd) || r.usd <= 0) continue;
+    if (modelUygun && !modelUygun(r.model)) continue;
+    const k = `${r.device_id}|${r.hour}`;
+    const mu = Number.isFinite(r.max_upd) ? r.max_upd : 0;
+    const prev = saatlikMap.get(k);
+    if (prev) {
+      prev.usd += r.usd;
+      if (mu > prev.maxUpd) prev.maxUpd = mu;
+    } else {
+      saatlikMap.set(k, { device_id: r.device_id, hour: r.hour, usd: r.usd, maxUpd: mu });
+    }
+  }
+  const besMap = new Map();
+  for (const r of besDkSatirlar || []) {
+    if (!r || !ortakCihazSet.has(r.device_id) || !Number.isFinite(r.bucket) || !Number.isFinite(r.usd) || r.usd <= 0) continue;
+    if (modelUygun && !modelUygun(r.model)) continue;
+    const saat = Math.floor(r.bucket / 3600) * 3600;
+    const k = `${r.device_id}|${saat}`;
+    let g = besMap.get(k);
+    if (!g) {
+      g = { device_id: r.device_id, toplamUsd: 0, kutular: new Map() };
+      besMap.set(k, g);
+    }
+    g.toplamUsd += r.usd;
+    g.kutular.set(r.bucket, (g.kutular.get(r.bucket) || 0) + r.usd);
+  }
+  const dilimler = [];
+  for (const [k, s] of saatlikMap) {
+    const b = besMap.get(k);
+    const sure = s.maxUpd > s.hour && s.maxUpd < s.hour + 3600
+      ? Math.max(300, Math.min(3600, s.maxUpd - s.hour))
+      : 3600;
+    if (b && b.kutular.size > 0) {
+      const kalan = s.usd - b.toplamUsd;
+      if (kalan > 1e-6 && b.toplamUsd >= s.usd * 0.85) {
+        const olcek = s.usd / b.toplamUsd;
+        for (const [bucket, usd] of b.kutular) {
+          dilimler.push({ device_id: s.device_id, t: bucket, sure: 300, usd: usd * olcek });
+        }
+      } else {
+        for (const [bucket, usd] of b.kutular) {
+          dilimler.push({ device_id: s.device_id, t: bucket, sure: 300, usd });
+        }
+        if (kalan > 1e-6) {
+          dilimler.push({ device_id: s.device_id, t: s.hour, sure, usd: kalan });
+        }
+      }
+    } else {
+      dilimler.push({ device_id: s.device_id, t: s.hour, sure, usd: s.usd });
+    }
+  }
+  for (const [k, b] of besMap) {
+    if (saatlikMap.has(k)) continue;
+    for (const [bucket, usd] of b.kutular) {
+      dilimler.push({ device_id: b.device_id, t: bucket, sure: 300, usd });
+    }
+  }
+  return dilimler;
+}
+
+function kotaPaylastirUI({ seri = [], pct, setAt = 0, elle = false, bas = 0, son = 0, dilimler = [] } = {}) {
+  if (pct === null || pct === undefined || !Number.isFinite(pct) || pct < 0) return null;
+  if (pct === 0) return { pct: 0, byDevice: {}, kayitsizPct: 0 };
+
+  const duzgunSeri = (seri || [])
+    .filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.pct) && (son <= 0 || p.t <= son))
+    .sort((a, b) => a.t - b.t);
+
+  const adimlar = [];
+  if (elle && duzgunSeri.length <= 1) {
+    adimlar.push({ bas, son: Math.max(bas + 1, son || setAt || bas + 1), dp: pct });
+  } else {
+    let prevPct = 0;
+    let prevT = bas;
+    for (const p of duzgunSeri) {
+      if (p.pct > prevPct + 1e-9) {
+        const b = Math.max(prevT + 1, p.t);
+        adimlar.push({ bas: prevT, son: b, dp: p.pct - prevPct });
+        prevPct = p.pct;
+        prevT = Math.max(prevT, p.t);
+      } else if (Math.abs(p.pct - prevPct) <= 1e-9 && p.t > prevT) {
+        prevT = p.t;
+      }
+    }
+    if (pct > prevPct + 1e-9) {
+      const bitis = (setAt > prevT && (son <= 0 || setAt <= son))
+        ? setAt
+        : (son > prevT ? son : prevT + 1);
+      adimlar.push({ bas: prevT, son: Math.max(prevT + 1, bitis), dp: pct - prevPct });
+    }
+  }
+
+  const aralikPayi = (a, b) => {
+    const map = new Map();
+    let top = 0;
+    for (const s of dilimler) {
+      const ov = Math.max(0, Math.min(s.t + s.sure, b) - Math.max(s.t, a));
+      if (ov <= 0) continue;
+      const u = s.usd * (ov / s.sure);
+      if (u <= 0) continue;
+      map.set(s.device_id, (map.get(s.device_id) || 0) + u);
+      top += u;
+    }
+    return { map, top };
+  };
+
+  const sonSinir = Math.max(bas + 1, son || setAt || (adimlar.length ? adimlar[adimlar.length - 1].son : bas + 1));
+  const toplamTum = aralikPayi(bas, sonSinir);
+  const ortUsdBirim = toplamTum.top > 1e-9 && pct > 0 ? toplamTum.top / pct : 0;
+
+  const byDevice = {};
+  const ekle = (map, top, pay) => {
+    if (top <= 1e-9 || pay <= 0) return false;
+    for (const [devId, u] of map) {
+      byDevice[devId] = (byDevice[devId] || 0) + pay * (u / top);
+    }
+    return true;
+  };
+  const yedekDagit = (bitis, pay) => {
+    const birik = aralikPayi(bas, bitis);
+    if (ekle(birik.map, birik.top, pay)) return;
+    ekle(toplamTum.map, toplamTum.top, pay);
+  };
+
+  for (const adim of adimlar) {
+    let { map, top } = aralikPayi(adim.bas, adim.son);
+    if (top <= 1e-9 && adim.bas > bas && adim.son - adim.bas <= 1800) {
+      ({ map, top } = aralikPayi(Math.max(bas, adim.bas - 300), adim.son));
+    }
+    if (top <= 1e-9) {
+      yedekDagit(adim.son, adim.dp);
+      continue;
+    }
+    const beklenen = ortUsdBirim * adim.dp;
+    if (beklenen > 0 && top < beklenen * 0.25) {
+      const dogrudanPay = adim.dp * (top / beklenen);
+      ekle(map, top, dogrudanPay);
+      yedekDagit(adim.son, adim.dp - dogrudanPay);
+    } else {
+      ekle(map, top, adim.dp);
+    }
+  }
+  const dagitilanTop = Object.values(byDevice).reduce((a, v) => a + v, 0);
+  if (dagitilanTop > pct + 1e-9) {
+    const olcek = pct / dagitilanTop;
+    for (const k of Object.keys(byDevice)) byDevice[k] *= olcek;
+  }
+  return { pct, byDevice, kayitsizPct: 0 };
+}
+
+function grupKotaHesapla(d, groups, gun = null) {
+  const sgl = d.saglayici || "claude";
+  const L = d.limit || null;
+  const kesit = gun === null ? null : Math.min(d.start + (gun + 1) * 86400, d.now);
+  const canli = kesit === null || kesit >= d.now;
+  const son = canli ? Math.min(d.now, d.end) : kesit;
+  const bas = Math.max(d.start, Number(d.kullanim_taban_t) || 0);
+  const ortakCihazSet = new Set();
+  for (const g of groups) for (const dv of g.devs) if (!ayriHesapMi(dv, sgl)) ortakCihazSet.add(dv.id);
+
+  const ham = L && L.ham ? L.ham : {};
+  const pct = L ? (canli ? (L.pct !== null && L.pct !== undefined ? L.pct : null) : seriAt(L.seri, kesit)) : null;
+  const agyClaudePct = sgl === "gemini"
+    ? (canli
+      ? (L && Number.isFinite(L.cpct) ? L.cpct : (Number.isFinite(ham["agy_claude.used_percentage"]) ? ham["agy_claude.used_percentage"] : null))
+      : seriAt(L && L.cseri, kesit))
+    : null;
+
+  const usedByGroup = new Map();
+  const cUsedByGroup = new Map();
+  let kayitsizPct = 0;
+  let cKayitsizPct = 0;
+
+  if (Array.isArray(d.hourly)) {
+    if (pct !== null) {
+      let modelUygun = null;
+      let aktif = true;
+      if (sgl === "gemini") {
+        let topGem = 0;
+        for (const r of d.hourly) {
+          if (ortakCihazSet.has(r.device_id) && r.hour < son && !agyClaudeHavuzuMu(r.model)) topGem += r.usd || 0;
+        }
+        if (topGem > 0) modelUygun = (m) => !agyClaudeHavuzuMu(m);
+        else if (!(L && L.elle)) aktif = false;
+      }
+      if (aktif) {
+        const dilimler = dilimBirlestirUI(d.hourly, d.kota5 || d.recent5, ortakCihazSet, modelUygun);
+        const s = kotaPaylastirUI({
+          seri: (L && L.seri) || [],
+          pct,
+          setAt: (L && L.set_at) || son,
+          elle: !!(L && L.elle),
+          bas,
+          son,
+          dilimler,
+        });
+        if (s) {
+          kayitsizPct = s.kayitsizPct || 0;
+          for (const g of groups) {
+            usedByGroup.set(g.id, g.devs.reduce((a, dv) => a + (!ayriHesapMi(dv, sgl) ? (s.byDevice[dv.id] || 0) : 0), 0));
+          }
+        }
+      }
+    }
+    if (sgl === "gemini" && agyClaudePct !== null) {
+      if (canli && gun === null && L && L.agy3pPencere && L.agy3pPencere.byDevicePct) {
+        cKayitsizPct = L.agy3pPencere.kayitsizPct || 0;
+        for (const g of groups) {
+          cUsedByGroup.set(g.id, g.devs.reduce((a, dv) => a + (!ayriHesapMi(dv, sgl) ? (Number(L.agy3pPencere.byDevicePct[dv.id]) || 0) : 0), 0));
+        }
+      } else {
+        const dilimler3p = dilimBirlestirUI(d.hourly, d.kota5 || d.recent5, ortakCihazSet, agyClaudeHavuzuMu);
+        const sc = kotaPaylastirUI({
+          seri: (L && L.cseri) || [],
+          pct: agyClaudePct,
+          setAt: (L && L.set_at) || son,
+          elle: !!(L && L.elle_3p),
+          bas: d.start,
+          son,
+          dilimler: dilimler3p,
+        });
+        if (sc) {
+          cKayitsizPct = sc.kayitsizPct || 0;
+          for (const g of groups) {
+            cUsedByGroup.set(g.id, g.devs.reduce((a, dv) => a + (!ayriHesapMi(dv, sgl) ? (sc.byDevice[dv.id] || 0) : 0), 0));
+          }
+        }
+      }
+    }
+    return { pct, usedByGroup, kayitsizPct, agyClaudePct, cUsedByGroup, cKayitsizPct };
+  }
+
+  // Örnek/demo verisi (saatlik dizi yoksa): toplam $ payıyla orantılı hesap
+  const devGrp = new Map();
+  for (const g of groups) { g._tmpU = 0; g._tmpG = 0; g._tmpC = 0; for (const dv of g.devs) if (!ayriHesapMi(dv, sgl)) devGrp.set(dv.id, g); }
+  for (const r of (d.usage || [])) {
+    if (gun !== null && r.d > gun) continue;
+    const g = devGrp.get(r.device_id);
+    if (!g) continue;
+    g._tmpU += r.usd || 0;
+    if (sgl === "gemini") {
+      if (agyClaudeHavuzuMu(r.model)) g._tmpC += r.usd || 0;
+      else g._tmpG += r.usd || 0;
+    }
+  }
+  const ortak = groups.filter((g) => !ayriHesapGrubuMu(g, sgl));
+  const tU = ortak.reduce((a, g) => a + g._tmpU, 0);
+  const tG = ortak.reduce((a, g) => a + g._tmpG, 0);
+  const tC = ortak.reduce((a, g) => a + g._tmpC, 0);
+  for (const g of groups) {
+    if (pct !== null) {
+      const u = sgl === "gemini"
+        ? (tG > 0 ? pct * (g._tmpG / tG) : (L && L.elle && tU > 0 ? pct * (g._tmpU / tU) : 0))
+        : (tU > 0 ? pct * (g._tmpU / tU) : 0);
+      usedByGroup.set(g.id, u);
+    }
+    if (sgl === "gemini" && agyClaudePct !== null && tC > 0) {
+      cUsedByGroup.set(g.id, agyClaudePct * (g._tmpC / tC));
+    }
+  }
+  return { pct, usedByGroup, kayitsizPct, agyClaudePct, cUsedByGroup, cKayitsizPct };
 }
 
 // Limit payını aşan gruplar (bu hafta, en güncel okumaya göre):
@@ -4309,42 +4730,36 @@ function payAsanlar(d, groups) {
   if (d.start !== d.current || !L || !groups.length) return out;
   const sgl = d.saglayici || "claude";
   const ayar = d.ayar || SON_AYAR;
-  const payMap = grupPaylari(groups, ayar);
+  const payMap = grupPaylari(groups, ayar, sgl);
   const tolerans = ayar && ayar.ofis && Number.isFinite(ayar.ofis.asimEsik) ? ayar.ofis.asimEsik : 0;
+  const kota = grupKotaHesapla(d, groups, null);
   const grupOf = new Map();
-  for (const g of groups) { g._f = 0; g._gem = 0; for (const x of g.devs) grupOf.set(x.id, g); }
+  for (const g of groups) { g._f = 0; for (const x of g.devs) if (!ayriHesapMi(x, sgl)) grupOf.set(x.id, g); }
   const ekle = (id, kullanilan, hak) => {
     const sinir = hak + tolerans;
-    if (kullanilan >= sinir - 0.005) out.set(id, Math.max(out.get(id) || 0, kullanilan - hak));
+    if (kullanilan > 0 && kullanilan >= sinir - 0.005) out.set(id, Math.max(out.get(id) || 0, kullanilan - hak));
   };
   const ham = L.ham || {};
   if (sgl === "gemini") {
-    for (const r of d.usage || []) {
-      const g = grupOf.get(r.device_id);
-      if (g && !agyClaudeHavuzuMu(r.model)) g._gem += r.usd;
-    }
-    const toplamGem = groups.reduce((a, g) => a + g._gem, 0);
     for (const g of groups) {
+      if (ayriHesapGrubuMu(g, sgl)) continue;
       const hak = payMap.get(g.id) || 0;
       const effHak = hak <= 0 ? 0 : hak;
-      if (L.pct !== null && L.pct !== undefined && toplamGem > 0 && (effHak > 0 || g._gem > 0)) {
-        ekle(g.id, L.pct * (g._gem / toplamGem), effHak);
-      }
+      const used = kota.usedByGroup.get(g.id) || 0;
+      if (kota.pct !== null) ekle(g.id, used, effHak);
     }
     return out;
   }
   for (const r of d.usage || []) if (FABLE_RE.test(r.model) && grupOf.has(r.device_id)) grupOf.get(r.device_id)._f += r.usd;
-  const toplam = groups.reduce((a, g) => a + g.usd, 0), toplamF = groups.reduce((a, g) => a + g._f, 0);
+  const ortakGruplar = groups.filter((g) => !ayriHesapGrubuMu(g, sgl));
+  const toplamF = ortakGruplar.reduce((a, g) => a + g._f, 0);
   const fk = Object.keys(ham).find((k) => FABLE_RE.test(k) && k.endsWith("used_percentage") && Number.isFinite(ham[k]));
-  for (const g of groups) {
+  for (const g of ortakGruplar) {
     const hak = payMap.get(g.id) || 0;
-    if (hak <= 0 && (g.usd > 0 || g._f > 0)) {
-      if (L.pct !== null && L.pct !== undefined && toplam > 0 && g.usd > 0) ekle(g.id, L.pct * (g.usd / toplam), 0);
-      if (fk && toplamF > 0 && g._f > 0) ekle(g.id, ham[fk] * (g._f / toplamF), 0);
-      continue;
-    }
-    if (L.pct !== null && L.pct !== undefined && toplam > 0) ekle(g.id, L.pct * (g.usd / toplam), hak);
-    if (fk && toplamF > 0) ekle(g.id, ham[fk] * (g._f / toplamF), hak);
+    const effHak = hak <= 0 ? 0 : hak;
+    const used = kota.usedByGroup.get(g.id) || 0;
+    if (kota.pct !== null) ekle(g.id, used, effHak);
+    if (fk && toplamF > 0 && g._f > 0) ekle(g.id, ham[fk] * (g._f / toplamF), effHak);
   }
   return out;
 }
@@ -5124,7 +5539,7 @@ function ofisBaslat() {
       // Konuşma balonu açıkken isim balonun içinde gösterilir (çift kutu üst üste binmez)
       s.kisiEtiketAcik = !masaOturuyor && !s.balonMetin;
       if (s.kisiEtiketEl) s.kisiEtiketEl.style.display = s.kisiEtiketAcik ? "" : "none";
-      if (s.dayakEtiketEl) s.dayakEtiketEl.style.display = s.balonMetin ? "none" : "";
+      if (s.dayakEtiketEl) s.dayakEtiketEl.style.display = !s.dayakYiyor || s.balonMetin ? "none" : "";
 
       if (s.zzEl) {
         if (s.mod === "yatakUyu" && !s.balonMetin) {
@@ -5632,7 +6047,6 @@ function ofisBaslat() {
       OFIS.yakin = !OFIS.yakin;
       cerceveEl.classList.toggle("yakin", OFIS.yakin);
       yakinBtn.setAttribute("aria-pressed", OFIS.yakin ? "true" : "false");
-      yakinBtn.textContent = OFIS.yakin ? "Sığdır" : "Yakınlaştır";
       sahneGen = offEl.clientWidth || 800;
       sahneYuk = offEl.clientHeight || 450;
       OFIS.masaKutulari = masaEtiketYerlestir(offEl);
@@ -5647,7 +6061,7 @@ function ofisBaslat() {
     durBtn.onclick = () => {
       OFIS.duraklatildi = !OFIS.duraklatildi;
       if (stageEl) stageEl.classList.toggle("duraklatildi", OFIS.duraklatildi);
-      durBtn.textContent = OFIS.duraklatildi ? "Oynat" : "Duraklat";
+      durBtn.setAttribute("aria-pressed", OFIS.duraklatildi ? "true" : "false");
       if (!OFIS.duraklatildi && !azHareket) {
         onceki = simdi();
         requestAnimationFrame(dongu);
@@ -5660,7 +6074,7 @@ function ofisBaslat() {
 
 const uyeAdi = (d, dev) => (d.uyeler || []).find((u) => u.id === dev.uye_id)?.ad || "";
 
-const pctFmt = (n) => n.toLocaleString("tr-TR", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const pctFmt = (n) => (Number.isFinite(n) ? n : 0).toLocaleString("tr-TR", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 const flagsOf = (dev) => dev.flags || [];
 const bayrakSaglayiciClient = (f) => {
   if (!f || typeof f !== "object") return null;
@@ -5772,29 +6186,31 @@ function limitPanel(d, perDev, gun = null) {
   }
   const groups = gruplar(d, perDev);
   const n = groups.length;
-  const payMap = grupPaylari(groups, ayar);
+  const payMap = grupPaylari(groups, ayar, sgl);
+  const ortakGruplar = groups.filter((g) => !ayriHesapGrubuMu(g, sgl));
   const ozelPayMi = !!(ayar && ayar.payModu === "ozel");
   const tolerans = ayar && ayar.ofis && Number.isFinite(ayar.ofis.asimEsik) ? ayar.ofis.asimEsik : 0;
   const guncelPct = L && L.pct !== null && L.pct !== undefined ? L.pct : null;
   const pct = canli ? guncelPct : seriAt(L && L.seri, kesit);
-  // Üye başına Fable ve Antigravity (Gemini vs Claude/3P) havuz maliyetleri
+  // Üye başına Fable ve Antigravity (Gemini vs Claude/3P) havuz maliyetleri (yalnızca ortak hesaba dahil cihazlar ortak kotayı böler)
   const devGroup = new Map();
-  for (const g of groups) for (const x of g.devs) devGroup.set(x.id, g);
-  for (const g of groups) { g.fusd = 0; g.agyClaudeUsd = 0; g.agyGeminiUsd = 0; }
+  for (const g of groups) for (const x of g.devs) if (!ayriHesapMi(x, sgl)) devGroup.set(x.id, g);
+  for (const g of groups) { g.fusd = 0; g.agyClaudeUsd = 0; g.agyGeminiUsd = 0; g.ortakUsd = 0; }
   for (const r of usage) {
     if (!devGroup.has(r.device_id)) continue;
     const grp = devGroup.get(r.device_id);
+    grp.ortakUsd += r.usd;
     if (claudeMu && FABLE_RE.test(r.model)) grp.fusd += r.usd;
     if (sgl === "gemini") {
       if (agyClaudeHavuzuMu(r.model)) grp.agyClaudeUsd += r.usd;
       else grp.agyGeminiUsd += r.usd;
     }
   }
-  const total = groups.reduce((a, g) => a + g.usd, 0);
-  const totalF = groups.reduce((a, g) => a + g.fusd, 0);
-  const totalAgyClaude = groups.reduce((a, g) => a + g.agyClaudeUsd, 0);
-  const totalAgyGemini = groups.reduce((a, g) => a + g.agyGeminiUsd, 0);
-  const equal = n ? 100 / n : 0;
+  const total = ortakGruplar.reduce((a, g) => a + g.ortakUsd, 0);
+  const totalF = ortakGruplar.reduce((a, g) => a + g.fusd, 0);
+  const totalAgyClaude = ortakGruplar.reduce((a, g) => a + g.agyClaudeUsd, 0);
+  const totalAgyGemini = ortakGruplar.reduce((a, g) => a + g.agyGeminiUsd, 0);
+  const equal = ortakGruplar.length ? 100 / ortakGruplar.length : 0;
   // Fable: yalnızca Anthropic'in bildirdiği gerçek yüzde kullanılır (tahmin yok). Pay = gerçek yüzde x üyenin Fable $ payı.
   const ham = L && L.ham ? L.ham : null;
   const offKey = claudeMu && ham ? Object.keys(ham).find((k) => FABLE_RE.test(k) && k.endsWith("used_percentage") && Number.isFinite(ham[k])) : null;
@@ -5803,12 +6219,20 @@ function limitPanel(d, perDev, gun = null) {
   const fableYok = claudeMu && n && pct !== null && official === null && totalF > 0;
   const gunT = gun === null ? 0 : d.start + gun * 86400;
   const gunAdi = gun === null ? "" : `${wd(gunT)} ${dShort(gunT)}`;
-  const kesitOkuma = canli ? null : [...((L && L.seri) || [])].reverse().find((p) => p.t <= kesit);
+  const kesitOkuma = canli ? null : [...degisimNoktalari((L && L.seri) || [])].reverse().find((p) => p.t <= kesit);
   const when = canli
-    ? (L && L.set_at ? ago(L.set_at, d.now).t.replace("son veri", L.elle ? "elle giriş" : "son okuma") : "")
+    ? (L && L.set_at
+      ? ((L.elle || L.kaynak === "elle")
+        ? ago(L.set_at, d.now).t.replace("son veri", "elle giriş")
+        : claudeMu && L.kaynak === "app"
+          ? `Claude App${L.kaynak_cihaz ? ` (${L.kaynak_cihaz})` : ""} · ${ago(L.set_at, d.now).t.replace(/^son veri\s*/, "")} güncellendi`
+          : claudeMu && L.kaynak === "cli"
+            ? `CLI (yedek)${L.kaynak_cihaz ? ` (${L.kaynak_cihaz})` : ""} · ${ago(L.set_at, d.now).t.replace(/^son veri\s*/, "")} güncellendi`
+            : `${L.kaynak_cihaz ? `${L.kaynak_cihaz} · ` : ""}${ago(L.set_at, d.now).t.replace("son veri", "son güncelleme")}`)
+      : "")
     : (kesitOkuma ? `o güne kadarki son yükseliş: ${gunAd(kesitOkuma.t)} ${hm(kesitOkuma.t)}` : "");
-  const h5 = gun === null && L && L.h !== null && L.h !== undefined && L.hr > d.now ? L.h : null;
-  const h5Reset = h5 !== null && L && L.hr > d.now ? hm(L.hr) : "";
+  const h5 = gun === null && L && L.h !== null && L.h !== undefined && (L.hr === null || L.hr === undefined || L.hr > d.now) ? L.h : null;
+  const h5Reset = h5 !== null && L && Number.isFinite(L.hr) && L.hr > d.now ? hm(L.hr) : "";
   const m30Ham = sgl === "chatgpt" && gun === null && canli && ham
     ? (Number.isFinite(ham["thirty_day.used_percentage"]) ? ham["thirty_day.used_percentage"] : (Number.isFinite(ham["chatgpt_30d.used_percentage"]) ? ham["chatgpt_30d.used_percentage"] : null))
     : null;
@@ -5831,23 +6255,34 @@ function limitPanel(d, perDev, gun = null) {
   const canli3pByDev = sgl === "gemini" && canli && gun === null && L && L.agy3pPencere && L.agy3pPencere.byDeviceUsd ? L.agy3pPencere.byDeviceUsd : null;
   for (const g of groups) {
     g.cHavuzUsd = canli3pByDev
-      ? g.devs.reduce((a, dev) => a + (Number(canli3pByDev[dev.id]) || 0), 0)
+      ? g.devs.reduce((a, dev) => a + (!ayriHesapMi(dev, sgl) ? (Number(canli3pByDev[dev.id]) || 0) : 0), 0)
       : g.agyClaudeUsd;
   }
-  const totalCHavuz = groups.reduce((a, g) => a + g.cHavuzUsd, 0);
-  const rows = n ? [...groups].sort((a, b) => (sgl === "gemini" ? (b.agyGeminiUsd - a.agyGeminiUsd || b.usd - a.usd) : (b.usd - a.usd))).map((g) => {
-    const hak = payMap.has(g.id) ? payMap.get(g.id) : equal;
+  const totalCHavuz = ortakGruplar.reduce((a, g) => a + g.cHavuzUsd, 0);
+  const kota = grupKotaHesapla(d, groups, gun);
+  const rows = n ? [...groups].sort((a, b) => (
+    pct !== null
+      ? ((kota.usedByGroup.get(b.id) || 0) - (kota.usedByGroup.get(a.id) || 0) || b.usd - a.usd)
+      : (sgl === "gemini" ? (b.agyGeminiUsd - a.agyGeminiUsd || b.usd - a.usd) : (b.usd - a.usd))
+  )).map((g) => {
+    const ayriGrubu = ayriHesapGrubuMu(g, sgl);
+    const hak = ayriGrubu ? 0 : (payMap.has(g.id) ? payMap.get(g.id) : equal);
     const alt = g.devs.length > 1 ? `<small class="ldv">${g.devs.map((x) => esc(x.label)).join(", ")}</small>` : g.devs.length ? "" : `<small class="ldv">bilgisayar yok</small>`;
+    if (ayriGrubu) {
+      return `<li class="lrow"><span class="ln">${esc(g.ad)}${alt}</span>
+        <span class="lmid"><span class="lbar" role="img" aria-label="${esc(g.ad)}: ayrı hesap, ortak kotadan düşmez"><i style="width:0%"></i></span></span>
+        <span class="lv"><b>${money(g.usd)}</b><small>ayrı hesap · ortak kotaya dahil değil</small></span></li>`;
+    }
     if (pct === null) {
       const bazTop = sgl === "gemini" && totalAgyGemini > 0 ? totalAgyGemini : total;
-      const bazUsd = sgl === "gemini" && totalAgyGemini > 0 ? g.agyGeminiUsd : g.usd;
+      const bazUsd = sgl === "gemini" && totalAgyGemini > 0 ? g.agyGeminiUsd : g.ortakUsd;
       const payYuzde = bazTop > 0 ? Math.min(100, (bazUsd / bazTop) * 100) : 0;
       const aria = `${g.ad}: haftalık harcama ${money(bazUsd)}${bazTop > 0 ? ` (%${pctFmt(payYuzde)} pay)` : ""}, kota hakkı %${pctFmt(hak)}`;
       const havuzAlt = sgl === "gemini" && g.cHavuzUsd > 0 ? ` · Claude &amp; GPT ${money(g.cHavuzUsd)}` : "";
       let ikincilSifirAna = "";
       if (sgl === "gemini" && agyClaudePct !== null && (totalCHavuz > 0 || agyClaudePct > 0)) {
         const cAllow = hak;
-        const cUsed = totalCHavuz > 0 ? agyClaudePct * (g.cHavuzUsd / totalCHavuz) : 0;
+        const cUsed = kota.cUsedByGroup.get(g.id) || 0;
         const cBar = cAllow > 0 ? Math.min(100, (cUsed / cAllow) * 100) : (cUsed > 0 ? 100 : 0);
         const cOver = cAllow <= 0 ? cUsed > 0.005 : cUsed >= cAllow + tolerans - 0.005;
         const tip = `Claude & GPT özel kotası: hakkı olan %${pctFmt(cAllow)} içinden %${pctFmt(cUsed)} (${money(g.cHavuzUsd)})`;
@@ -5858,11 +6293,9 @@ function limitPanel(d, perDev, gun = null) {
         <span class="lmid"><span class="lbar" role="img" aria-label="${esc(aria)}"><i style="width:${payYuzde.toFixed(2)}%"></i></span>${ikincilSifirAna}</span>
         <span class="lv"><b>${money(bazUsd)}</b><small>${bazTop > 0 ? `%${pctFmt(payYuzde)} pay · ` : ""}hakkı %${pctFmt(hak)}${havuzAlt}</small></span></li>`;
     }
-    const used = sgl === "gemini"
-      ? (totalAgyGemini > 0 ? pct * (g.agyGeminiUsd / totalAgyGemini) : (L && L.elle && total > 0 ? pct * (g.usd / total) : 0))
-      : (total ? pct * (g.usd / total) : 0);
+    const used = kota.usedByGroup.get(g.id) || 0;
     const bar = hak > 0 ? Math.min(100, (used / hak) * 100) : (used > 0 ? 100 : 0);
-    const over = hak <= 0 ? used > 0.005 : used >= hak + tolerans - 0.005;
+    const over = used > 0 && (hak <= 0 ? used > 0.005 : used >= hak + tolerans - 0.005);
     let ikincilCubuk = "";
     if (showF) {
       const fAllow = hak;
@@ -5874,20 +6307,22 @@ function limitPanel(d, perDev, gun = null) {
         <span class="flab" aria-hidden="true">Fable %${pctFmt(fUsed)} / %${pctFmt(fAllow)}</span>`;
     } else if (sgl === "gemini" && agyClaudePct !== null && (totalCHavuz > 0 || agyClaudePct > 0)) {
       const cAllow = hak;
-      const cUsed = totalCHavuz > 0 ? agyClaudePct * (g.cHavuzUsd / totalCHavuz) : 0;
+      const cUsed = kota.cUsedByGroup.get(g.id) || 0;
       const cBar = cAllow > 0 ? Math.min(100, (cUsed / cAllow) * 100) : (cUsed > 0 ? 100 : 0);
       const cOver = cAllow <= 0 ? cUsed > 0.005 : cUsed >= cAllow + tolerans - 0.005;
       const tip = `Claude & GPT özel kotası: hakkı olan %${pctFmt(cAllow)} içinden %${pctFmt(cUsed)} (${money(g.cHavuzUsd)})`;
       ikincilCubuk = `<span class="fbar" role="img" aria-label="${esc(g.ad)}, ${esc(tip)}" title="${esc(tip)}"><i style="width:${cBar.toFixed(2)}%" class="agy-3p${cOver ? " over" : ""}"></i></span>
         <span class="flab" aria-hidden="true">Claude &amp; GPT %${pctFmt(cUsed)} / %${pctFmt(cAllow)}${g.cHavuzUsd > 0 ? ` · ${money(g.cHavuzUsd)}` : ""}</span>`;
     }
-    const anaDolarNotu = sgl === "gemini" && g.agyGeminiUsd > 0 ? ` · ${money(g.agyGeminiUsd)}` : "";
+    const anaDolarNotu = sgl === "gemini"
+      ? (g.agyGeminiUsd > 0 ? ` · ${money(g.agyGeminiUsd)}` : "")
+      : (g.ortakUsd > 0 ? ` · ${money(g.ortakUsd)}${claudeMu && g.fusd > 0 ? ` (Fable ${money(g.fusd)})` : ""}` : "");
     return `<li class="lrow"><span class="ln">${esc(g.ad)}${alt}</span>
       <span class="lmid"><span class="lbar" role="img" aria-label="${esc(g.ad)}: hakkı olan %${pctFmt(hak)} içinden %${pctFmt(used)} kullandı"><i style="width:${bar.toFixed(2)}%" class="${over ? "over" : ""}"></i></span>${ikincilCubuk}</span>
-      <span class="lv"><b class="${over ? "bad" : ""}">%${pctFmt(used)}</b><small>hakkı %${pctFmt(hak)}${anaDolarNotu}</small></span></li>`;
+      <span class="lv"${claudeMu ? ` title="Her kota artışı yalnızca o aralıktaki aktif harcamalar arasında paylaştırılır; Fable API dolarına göre genel haftalık kotayı Opus'tan ~2 kat hızlı tüketir"` : ""}><b class="${over ? "bad" : ""}">%${pctFmt(used)}</b><small>hakkı %${pctFmt(hak)}${anaDolarNotu}</small></span></li>`;
   }).join("") : "";
   const bosNot = claudeMu
-    ? "Henüz okunmadı. Yüzde, Claude masaüstü uygulaması açık olan bir bilgisayardan kendiliğinden gelir; dilersen aşağıdan doğrudan elle de girebilirsin."
+    ? "Henüz okunmadı. Yüzde, öncelikli olarak Claude masaüstü uygulamasından, uygulama kapalıysa yedek olarak Claude Code CLI'dan kendiliğinden gelir; dilersen aşağıdan doğrudan elle de girebilirsin."
     : sgl === "chatgpt"
       ? "Codex CLI oturum dosyalarında yerel oran bilgisi bulunduğunda otomatik okunur; dilersen haftalık kullanım yüzdesini aşağıdan elle de girebilirsin."
       : "Antigravity yerel veritabanından Gemini modelleri ve Claude & GPT özel kota pencereleri otomatik okunur; dilersen haftalık yüzdeyi aşağıdan elle de girebilirsin.";
@@ -5913,10 +6348,11 @@ function limitPanel(d, perDev, gun = null) {
     agyClaudePct !== null ? `<span class="pill">Claude &amp; GPT özel kotası: %${pctFmt(agyClaudePct)}${agyClaudeReset ? ` (${esc(agyClaudeReset)}'de sıfırlanır)` : ""}</span>` : "",
     agyClaude5Pct !== null ? `<span class="pill">Claude &amp; GPT 5s: %${pctFmt(agyClaude5Pct)}${agyClaude5Reset ? ` (${esc(agyClaude5Reset)})` : ""}</span>` : "",
     ozelPayMi ? `<span class="pill">Özel kota payı</span>` : "",
+    gun === null && d.kullanim_taban_t > 0 ? `<span class="pill" title="Ortak hesap değişimi öncesi eski hesap kullanımları bu haftaya dahil edilmez">Hesap geçişi: ${esc(dTime(d.kullanim_taban_t))} sonrası</span>` : "",
     claudeMu && gun === null && d.taban_t > 0 ? `<span class="pill">Taban: ${esc(dTime(d.taban_t))}</span>` : "",
   ].filter(Boolean).join("");
   const fableGosterForm = official !== null || totalF > 0 || fableFormAcik;
-  const altForm = gun === null && d.start === d.current
+  const altForm = ofisYonetebilir(sgl) && gun === null && d.start === d.current
     ? `<div class="fable-cubuk">${claudeMu
         ? `<form class="fable-gir" method="POST" action="/api/yonetim/claude-yuzde" data-claude-form aria-label="Claude haftalık yüzde düzeltme">
             <label for="claude-pct">Haftalık %</label>
@@ -5934,12 +6370,13 @@ function limitPanel(d, perDev, gun = null) {
           </form>` : `<button type="button" class="link-btn" data-fable-ac>+ Fable % gir</button>`}`
         : `<form class="fable-gir" method="POST" action="/api/yonetim/saglayici-yuzde" data-sgl-form data-sgl="${esc(sgl)}" aria-label="${esc(sb.ad)} haftalık yüzde düzeltme">
             <label for="sgl-pct">${sgl === "gemini" ? "Gemini %" : "Haftalık %"}</label>
-            <input id="sgl-pct" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" required value="${guncelPct !== null ? guncelPct : ""}" placeholder="–">
+            <input id="sgl-pct" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" ${sgl === "gemini" ? "" : "required "}value="${guncelPct !== null ? guncelPct : ""}" placeholder="–">
+            ${sgl === "gemini" ? `<label for="sgl-cpct" style="margin-inline-start:6px">Claude &amp; GPT %</label><input id="sgl-cpct" name="cpct" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="${agyClaudePct !== null ? agyClaudePct : ""}" placeholder="–">` : ""}
             <button type="submit" aria-label="${esc(sb.ad)} yüzdesini kaydet">✓</button>
-            ${L && L.elle ? `<button type="button" data-sgl-sil="${esc(sgl)}">Sıfırla</button>` : ""}
+            ${L && (L.elle || L.elle_3p) ? `<button type="button" data-sgl-sil="${esc(sgl)}">Sıfırla</button>` : ""}
             <span class="fable-durum" role="status" aria-live="polite"></span>
           </form>`}
-        <a class="fable-ayar-bag" href="${urlKur("/pano/ayarlar/limit")}" data-link>Gelişmiş müdahale →</a>
+        ${OTURUM.admin ? `<a class="fable-ayar-bag" href="${urlKur("/pano/ayarlar/limit", { sgl })}" data-link>Gelişmiş müdahale →</a>` : ""}
       </div>`
     : "";
   const baslikMetin = sgl === "gemini"
@@ -5984,25 +6421,38 @@ async function pageWeek(silent = false) {
     }
   }
   const liveSet = liveSetOf(d);
-  const devs = [...d.devices].sort((a, b) => perDev.get(b.id).usd - perDev.get(a.id).usd);
+  const ofisCihazlari = (d.devices || []).filter((x) => cihazOfisteMi(x, sgl));
+  const ofisCanliSayi = ofisCihazlari.filter((x) => liveSet.has(x.id)).length;
+  const devs = [...ofisCihazlari].sort((a, b) => (perDev.get(b.id)?.usd || 0) - (perDev.get(a.id)?.usd || 0));
   const groups = gruplar(d, perDev);
   const sirali = [...groups].sort((a, b) => b.usd - a.usd);
   const top = sirali[0] && sirali[0].usd > 0 ? sirali[0] : null;
   const maxUsd = Math.max(...groups.map((g) => g.usd), 0);
-  const maxDevUsd = Math.max(...devs.map((x) => perDev.get(x.id).usd), 0);
+  const maxDevUsd = Math.max(...devs.map((x) => perDev.get(x.id)?.usd || 0), 0);
   const share = top && total.usd ? Math.round((top.usd / total.usd) * 100) : 0;
   const title = `${money(total.usd)} harcandı`;
   const models = [...byModel.entries()].sort((a, b) => b[1].usd - a[1].usd);
   const maxModUsd = models.length ? models[0][1].usd : 0;
+  const hLinkParam = d.start === d.current ? null : d.start;
 
   const kilitAktif = !(d.ayar && d.ayar.hesapKilitAktif && d.ayar.hesapKilitAktif[sgl] === false);
   const kilit = kilitAktif && d.hesapKilit && d.hesapKilit[sgl];
-  const engelliSayi = kilitAktif ? d.devices.filter((x) => flagsOf(x).some((f) => f.k === "farkli_hesap_" + sgl)).length : 0;
+  const engelliSayi = kilitAktif ? ofisCihazlari.filter((x) => ayriHesapMi(x, sgl)).length : 0;
   const harcamaAlt = !models.length
     ? `Bu hafta ${esc(sb.ad)} verisi yok`
     : (sgl === "gemini"
       ? `Gemini ${money(geminiAnaUsd)}${gemini3pUsd > 0 ? ` · Claude &amp; GPT ${money(gemini3pUsd)}` : ""} · ${models.length} model`
       : `${models.length} aktif model`);
+  const kilitDurumMetin = engelliSayi
+    ? `${engelliSayi} cihaz kendi ayrı hesabını kullanıyor`
+    : kilit
+      ? `Yalnızca bu ${esc(sb.ad)} hesabı ortak kotaya dahil`
+      : "İlk doğrulanan hesapta otomatik kilitlenir";
+  const kilitAltHtml = !kilitAktif
+    ? (OTURUM.admin ? `<a href="${urlKur("/pano/ayarlar/limit", { sgl })}" data-link>Ayarlardan tekrar etkinleştirilebilir →</a>` : `<span>Ortak hesap kilidi devre dışı</span>`)
+    : OTURUM.admin
+      ? `<a href="${urlKur("/pano/bilgisayarlar", { sgl })}#hesap-kilit" data-link>${kilitDurumMetin} →</a>`
+      : `<span>${kilitDurumMetin}</span>`;
   const kpiHtml = `<div class="kpi-grid">
     <div class="kpi">
       <div class="kpi-etiket"><span>Haftalık harcama</span><span class="pill pill-accent">${esc(sb.apiAd)}</span></div>
@@ -6010,21 +6460,19 @@ async function pageWeek(silent = false) {
       <div class="kpi-alt">${harcamaAlt}</div>
     </div>
     <div class="kpi">
-      <div class="kpi-etiket"><span>Toplam token</span><span class="pill">${nf.format(d.devices.length)} bilgisayar</span></div>
+      <div class="kpi-etiket"><span>Toplam token</span><span class="pill">${nf.format(ofisCihazlari.length)} bilgisayar</span></div>
       <div class="kpi-deger">${short(total.tok)}</div>
       <div class="kpi-alt">Girdi ${short(total.input)} · Çıktı ${short(total.output)}${total.cr > 0 ? ` · Önbellek ${short(total.cr)}` : ""}</div>
     </div>
     <div class="kpi">
-      <div class="kpi-etiket"><span>En yoğun kullanım</span><span class="pill ${liveSet.size ? "pill-ok" : ""}">${liveSet.size} ekran açık</span></div>
+      <div class="kpi-etiket"><span>En yoğun kullanım</span><span class="pill ${ofisCanliSayi ? "pill-ok" : ""}">${ofisCanliSayi} ekran açık</span></div>
       <div class="kpi-deger">${top ? esc(top.ad) : "—"}</div>
       <div class="kpi-alt">${top ? `Haftalık toplamın %${share}'i (${money(top.usd)})` : "Henüz harcama kaydı oluşmadı"}</div>
     </div>
     <div class="kpi">
       <div class="kpi-etiket"><span>Ortak hesap kilidi</span><span class="pill ${!kilitAktif ? "" : kilit ? "pill-ok" : ""}">${!kilitAktif ? "Devre dışı" : engelliSayi ? `${engelliSayi} ayrı hesap` : kilit ? "Kilitli" : "Bekleniyor"}</span></div>
       <div class="kpi-deger ${kilit && kilit.eposta ? "kpi-eposta" : ""}"${kilit && (kilit.eposta || kilit.ozet) ? ` title="${esc(kilit.eposta || "#" + kilit.ozet)}"` : ""}>${!kilitAktif ? "Kapalı" : kilit ? (kilit.eposta ? esc(kilit.eposta) : `<span class="mono-hash">#${esc((kilit.ozet || "").slice(0, 8))}</span>`) : "Açık"}</div>
-      <div class="kpi-alt">${!kilitAktif
-        ? `<a href="${urlKur("/pano/ayarlar/limit")}" data-link>Ayarlardan tekrar etkinleştirilebilir →</a>`
-        : `<a href="${urlKur("/pano/bilgisayarlar")}#hesap-kilit" data-link>${engelliSayi ? `${engelliSayi} cihaz kendi ayrı hesabını kullanıyor →` : kilit ? `Yalnızca bu ${esc(sb.ad)} hesabı ortak kotaya dahil →` : "İlk doğrulanan hesapta otomatik kilitlenir →"}</a>`}</div>
+      <div class="kpi-alt">${kilitAltHtml}</div>
     </div>
   </div>`;
 
@@ -6034,12 +6482,12 @@ async function pageWeek(silent = false) {
 
   const ofisGorunur = !(d.ayar && d.ayar.ofis && d.ayar.ofis.aktif === false);
   const ofisBolumu = !groups.length
-    ? (d.devices.length
-      ? `<div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px"><span class="muted">${esc(ofisTema(sgl).ad)} henüz boş: ${d.ayar && Array.isArray(d.ayar.ofisUyeler) ? "seçili üye yok" : `son haftalarda ${esc(sb.ad)} kullanan üye görünmüyor`}.</span><a class="btn btn-plain btn-sm" href="${urlKur("/pano/ayarlar/uyeler")}#h-ofis-uyeler" data-link>Ofis üyelerini seç</a></div>`
-      : `<div class="card"><p class="empty">Henüz bağlı bilgisayar yok. ${OTURUM.admin ? `<a href="${urlKur("/pano/bilgisayarlar")}" data-link>Bilgisayar ekle</a>.` : "Yöneticiden bilgisayar eklemesini iste."}</p></div>`)
+    ? (ofisCihazlari.length
+      ? `<div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px"><span class="muted">${esc(ofisTema(sgl).ad)} henüz boş: ${d.ayar && Array.isArray(d.ayar.ofisUyeler) ? "seçili üye yok" : `son haftalarda ${esc(sb.ad)} kullanan üye görünmüyor`}.</span>${ofisYonetebilir(sgl) ? `<a class="btn btn-plain btn-sm" href="${urlKur("/pano/ayarlar/uyeler", { sgl })}#h-ofis-uyeler" data-link>Ofis üyelerini seç</a>` : ""}</div>`
+      : `<div class="card"><p class="empty">Bu ofise kayıtlı bağlı bilgisayar yok. ${OTURUM.admin ? `<a href="${urlKur("/pano/bilgisayarlar", { sgl })}" data-link>Bilgisayar ekle veya izin ver</a>.` : `<a href="${urlKur("/pano/hesabim", { sgl })}" data-link>Hesabım</a> sayfasından bilgisayar bağlayabilirsin.`}</p></div>`)
     : ofisGorunur
       ? officeScene(d, groups, perDev, liveSet, maxUsd, payAsanlar(d, groups))
-      : `<div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px"><span class="muted">Canlı ofis simülasyonu ayarlardan gizlendi.</span><a class="btn btn-plain btn-sm" href="${urlKur("/pano/ayarlar/ofis")}" data-link>Ofis ayarlarını aç</a></div>`;
+      : `<div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px"><span class="muted">Canlı ofis simülasyonu ayarlardan gizlendi.</span>${ofisYonetebilir(sgl) ? `<a class="btn btn-plain btn-sm" href="${urlKur("/pano/ayarlar/ofis", { sgl })}" data-link>Ofis ayarlarını aç</a>` : ""}</div>`;
   const gunBasSaat = hm(d.start);
   const apiNotu = sgl === "gemini"
     ? "API karşılığı, her modelin kendi resmi API liste fiyatıyla (Google Gemini, Antigravity içindeki Claude ve GPT modelleri dahil) ne tutacağını gösterir. Gemini ana haftalık kotasına yalnızca Gemini modelleri etki eder; Claude ve GPT modelleri ayrı özel kotadan düşer."
@@ -6059,7 +6507,7 @@ async function pageWeek(silent = false) {
     <section class="card veri-kart" aria-labelledby="h-tur">
       <div class="card-head"><h2 id="h-tur">Bilgisayarlara göre</h2><span class="pill">${esc(sb.ad)}</span></div>
       <div class="table-wrap" tabindex="0" role="region" aria-labelledby="h-tur"><table>${head("Bilgisayar")}
-        <tbody>${devs.map((x) => row(`<a href="/pano/bilgisayar/${x.id}${location.search}" data-link>${esc(x.label)}</a>${uyeAdi(d, x) && uyeAdi(d, x) !== x.label ? `<small class="muted"> · ${esc(uyeAdi(d, x))}</small>` : ""}`, perDev.get(x.id), maxDevUsd)).join("") || `<tr><td colspan="7" class="empty">Henüz bağlı bilgisayar yok.</td></tr>`}</tbody>
+        <tbody>${devs.map((x) => row(`<a href="${esc(urlKur(`/pano/bilgisayar/${x.id}`, { h: hLinkParam, sgl }))}" data-link>${esc(x.label)}</a>${uyeAdi(d, x) && uyeAdi(d, x) !== x.label ? `<small class="muted"> · ${esc(uyeAdi(d, x))}</small>` : ""}`, perDev.get(x.id), maxDevUsd)).join("") || `<tr><td colspan="7" class="empty">Bu ofise kayıtlı bağlı bilgisayar yok.</td></tr>`}</tbody>
         <tfoot>${row("Toplam", total)}</tfoot></table></div>
     </section>
     <section class="card veri-kart" aria-labelledby="h-mod">
@@ -6080,18 +6528,14 @@ function wireGunler(d, perDev) {
   const ciz = () => {
     const g = haftaGun(d);
     $("#limwrap").innerHTML = limitPanel(d, perDev, g);
-    document.querySelectorAll(".days .day[data-gun]").forEach((el) => {
+    document.querySelectorAll(".days [data-gun]").forEach((el) => {
       const sec = Number(el.dataset.gun) === g;
-      el.classList.toggle("secili", sec);
       el.setAttribute("aria-pressed", String(sec));
+      el.closest(".day")?.classList.toggle("secili", sec);
     });
   };
   const sec = (g) => { seciliGun = { start: d.start, sgl, gun: g === haftaGun(d) ? null : g }; ciz(); };
   $("#gunwrap").onclick = (e) => { const el = e.target.closest("[data-gun]"); if (el) sec(Number(el.dataset.gun)); };
-  $("#gunwrap").onkeydown = (e) => {
-    const el = e.target.closest("[data-gun]");
-    if (el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); sec(Number(el.dataset.gun)); }
-  };
   $("#limwrap").onclick = async (e) => {
     if (e.target.closest("[data-gun-kaldir]")) { seciliGun = { start: null, sgl: null, gun: null }; ciz(); return; }
     if (e.target.closest("[data-fable-ac]")) { fableFormAcik = true; ciz(); $("#fable-pct")?.focus(); return; }
@@ -6112,7 +6556,8 @@ function wireGunler(d, perDev) {
     const silBtn = e.target.closest("[data-sgl-sil]");
     if (silBtn) {
       silBtn.disabled = true;
-      try { await api("/api/yonetim/saglayici-yuzde", { method: "POST", body: JSON.stringify({ saglayici: silBtn.dataset.sglSil, pct: null }) }); await pageWeek(true); }
+      const hedefSgl = silBtn.dataset.sglSil;
+      try { await api("/api/yonetim/saglayici-yuzde", { method: "POST", body: JSON.stringify(hedefSgl === "gemini" ? { saglayici: "gemini", pct: null, cpct: null } : { saglayici: hedefSgl, pct: null }) }); await pageWeek(true); }
       catch { silBtn.disabled = false; }
     }
   };
@@ -6143,27 +6588,39 @@ function wireGunler(d, perDev) {
     if (sf) {
       e.preventDefault();
       const durum = $(".fable-durum", sf), btn = $("button[type=submit]", sf);
-      const pct = Number(String(sf.pct.value).replace(",", "."));
-      if (!Number.isFinite(pct) || pct < 0 || pct > 100) { durum.textContent = "0 ile 100 arasında bir sayı yaz."; return; }
+      const pctHam = String(sf.pct ? sf.pct.value : "").trim().replace(",", ".");
+      const cpctHam = String(sf.cpct ? sf.cpct.value : "").trim().replace(",", ".");
+      if (pctHam === "" && cpctHam === "") { durum.textContent = "0 ile 100 arasında bir sayı yaz."; return; }
+      const govde = { saglayici: sf.dataset.sgl };
+      if (pctHam !== "") {
+        const pct = Number(pctHam);
+        if (!Number.isFinite(pct) || pct < 0 || pct > 100) { durum.textContent = "0 ile 100 arasında bir sayı yaz."; return; }
+        govde.pct = pct;
+      }
+      if (cpctHam !== "") {
+        const cpct = Number(cpctHam);
+        if (!Number.isFinite(cpct) || cpct < 0 || cpct > 100) { durum.textContent = "0 ile 100 arasında bir sayı yaz."; return; }
+        govde.cpct = cpct;
+      }
       btn.disabled = true; durum.textContent = "Kaydediliyor…";
-      try { await api("/api/yonetim/saglayici-yuzde", { method: "POST", body: JSON.stringify({ saglayici: sf.dataset.sgl, pct }) }); await pageWeek(true); }
+      try { await api("/api/yonetim/saglayici-yuzde", { method: "POST", body: JSON.stringify(govde) }); await pageWeek(true); }
       catch (er) { durum.textContent = er.message === "giriş" ? "" : "Kaydedilemedi."; btn.disabled = false; }
     }
   };
 }
 function wireDesks() {
-  document.querySelectorAll(".desk-hit").forEach((g) => (g.onclick = (e) => { e.stopPropagation(); go(`/pano/bilgisayar/${g.dataset.dev}${location.search}`); }));
+  document.querySelectorAll(".desk-hit").forEach((g) => (g.onclick = (e) => { if (!g.dataset.dev) return; e.stopPropagation(); go(g.dataset.url || `/pano/bilgisayar/${g.dataset.dev}${location.search}`); }));
   document.querySelectorAll(".desk-label.multi[data-dev]").forEach((dl) => {
     dl.onclick = (e) => {
       if (e.target.closest(".dvs a")) return;
       e.stopPropagation();
-      go(`/pano/bilgisayar/${dl.dataset.dev}${location.search}`);
+      go(dl.dataset.url || `/pano/bilgisayar/${dl.dataset.dev}${location.search}`);
     };
     dl.onkeydown = (e) => {
       if (e.target.closest(".dvs a")) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        go(`/pano/bilgisayar/${dl.dataset.dev}${location.search}`);
+        go(dl.dataset.url || `/pano/bilgisayar/${dl.dataset.dev}${location.search}`);
       }
     };
   });
@@ -6222,27 +6679,16 @@ function seriesFor(d, id, mode) {
   const rows = M.bes ? d.recent5 : d.recent, key = M.bes ? "bucket" : "hour";
   const { pts } = kovala(rows, key, id, bas, M.adim, M.n);
   const prev = kovala(rows, key, id, bas - M.n * M.adim, M.adim, M.n);
-  let haftaUsd = 0, haftaTok = 0;
-  if (d.start === d.current) {
-    for (const r of d.usage || []) if (r.device_id === id) { haftaUsd += r.usd || 0; haftaTok += satirTok(r); }
-  } else {
-    const buHafta = d.weeks.find((w) => w.start === d.current);
-    haftaUsd = buHafta?.byDevice?.[id] || 0;
-    haftaTok = buHafta?.byDeviceTok?.[id] || 0;
-  }
   const sonIdx = pts.findLastIndex((p) => p.t <= d.now);
   const cum = new Array(pts.length).fill(0), cumTok = new Array(pts.length).fill(0);
-  let curUsd = haftaUsd, curTok = haftaTok;
-  for (let i = sonIdx; i >= 0; i--) {
-    if (pts[i].t >= d.current) {
-      cum[i] = curUsd; cumTok[i] = curTok;
-      curUsd = Math.max(0, curUsd - pts[i].usd);
-      curTok = Math.max(0, curTok - pts[i].tok);
-    } else {
-      curUsd = 0; curTok = 0; cum[i] = 0; cumTok[i] = 0;
-    }
+  let acc = 0, accTok = 0;
+  for (let i = 0; i <= sonIdx; i++) {
+    acc += pts[i].usd;
+    accTok += pts[i].tok;
+    cum[i] = acc;
+    cumTok[i] = accTok;
   }
-  return { pts, adim: M.adim, vBas: curUsd, tokBas: curTok, cum, cumTok, once: prev.var_ ? prev.pts.reduce((a, p) => a + p.usd, 0) : null };
+  return { pts, adim: M.adim, vBas: 0, tokBas: 0, cum, cumTok, once: prev.var_ ? prev.pts.reduce((a, p) => a + p.usd, 0) : null };
 }
 function dilimAdi(p, adim, mode) {
   const a = `${hm(p.t)}–${hm(p.t + adim)}`;
@@ -6294,7 +6740,7 @@ function grafik(s, mode, W, H, now, cizgi = false) {
   const fark = Math.max(0, sonDeger - vBas);
 
   if (cizgi) {
-    const ol = cizgiOlcek(vBas, sonDeger, mode === "hafta");
+    const ol = cizgiOlcek(vBas, sonDeger, vBas === 0 || mode === "hafta");
     const kusurat = ol.adim < 1 || (ol.ust < 100 && ol.cizgiler.some((v) => Math.abs(v - Math.round(v)) > 1e-4));
     const yYaz = (v) => (kusurat ? usd2 : v < 100 && v > 0 ? usd2 : usd0).format(v);
     const gl = kusurat && ol.ust >= 100 ? 64 : GL;
@@ -6355,9 +6801,9 @@ function grafik(s, mode, W, H, now, cizgi = false) {
   return { gl: GL, band, cx, y, vBas, cum, cumTok, sonDeger, fark, html: `<svg viewBox="0 0 ${W} ${H}" tabindex="0" role="img" aria-label="${M.ad}, ${M.dilim} dilimler, en yüksek dilim ${money(max)}. Dilimler arasında ok tuşlarıyla gezinebilirsin.">
     ${ileri}${grid}${xl}<g class="cols">${pts.map(sutun).join("")}</g>${tepeYazi}${bos}${hit}</svg><div class="gtip" aria-hidden="true"></div>` };
 }
-function wireChart(d0, id) {
+function wireChart(d0, id, { saltHafta = false } = {}) {
   const box = $("#gr"); if (!box) return;
-  let d = d0, mode = "saat", sonAnahtar = "", selT = null, cur = null;
+  let d = d0, mode = saltHafta ? "hafta" : "saat", sonAnahtar = "", selT = null, cur = null;
   const panel = () => {
     const el = $("#gdt"); if (!el || !cur) return;
     const { s, mode: md } = cur;
@@ -6397,15 +6843,16 @@ function wireChart(d0, id) {
     if (cizgiBtn) cizgiBtn.setAttribute("aria-pressed", String(grafikCizgi));
     if (grafikCizgi) {
       $("#gtop").textContent = usd2.format(g.sonDeger);
-      $("#gtopl").textContent = d.now < d.end ? "bu hafta toplam" : "hafta toplamı";
-      if (mode === "hafta") {
-        $("#gkar").innerHTML = s.once !== null ? `${esc(M.once)}: ${esc(money(s.once))}` : "";
-      } else {
-        const yuzde = g.vBas > 0 && g.fark > 0 ? ` (+%${pctFmt(Math.round(((g.fark / g.vBas) * 100) * 10) / 10)})` : "";
-        $("#gkar").innerHTML = g.fark > 0
-          ? `<span style="color:var(--plant-2);font-weight:600">Son ${esc(M.ad)}te +${esc(usd2.format(g.fark))}${esc(yuzde)}</span> · Başlangıç: ${esc(usd2.format(g.vBas))}`
-          : `Son ${esc(M.ad)}te değişim yok (+$0,00)`;
+      $("#gtopl").textContent = mode === "hafta" ? (d.now < d.end ? "bu hafta toplam" : "hafta toplamı") : `son ${M.ad} toplam`;
+      let kar = "";
+      if (s.once !== null) {
+        kar = `${M.once}: ${money(s.once)}`;
+        if (s.once > 0 && mode !== "hafta") {
+          const p = ((g.sonDeger - s.once) / s.once) * 100, a = Math.abs(p);
+          kar += ` (${p >= 0 ? "+" : "−"}%${a >= 10 ? Math.round(a) : pctFmt(Math.round(a * 10) / 10)})`;
+        }
       }
+      $("#gkar").textContent = kar;
     } else {
       $("#gtop").textContent = money(toplam);
       $("#gtopl").textContent = mode === "hafta" ? (d.now < d.end ? "bu hafta" : "bu haftada") : `son ${M.ad}te`;
@@ -6421,9 +6868,9 @@ function wireChart(d0, id) {
     }
     const eski = M.bes && (dev.client_ver || 0) < M5_SURUM;
     $("#gnot").innerHTML = (grafikCizgi
-      ? `Toplam harcama eğrisinin seçili ${mode === "hafta" ? "haftalık" : M.ad + "lik"} kesiti.`
+      ? `Birikimli harcama eğrisinin seçili ${mode === "hafta" ? "haftalık" : M.ad + "lik"} görünümü.`
       : `Her sütun ${M.dilim} dilimin API karşılığı.`)
-      + (mode === "saat" || mode === "alti" ? " Sayfa açıkken dakikada bir yenilenir." : "")
+      + (!saltHafta && (mode === "saat" || mode === "alti") ? " Sayfa açıkken dakikada bir yenilenir." : "")
       + (eski ? `<br><span class="warn">Bu bilgisayarın göndericisi 5 dakikalık veri için güncellenecek.</span>` : "");
     let secili = -1;
     uygula = () => {
@@ -6513,7 +6960,7 @@ function wireChart(d0, id) {
   clearInterval(refresh);
   refresh = setInterval(async () => {
     if (!$("#gr")) { clearInterval(refresh); removeEventListener("resize", onR); return; }
-    if (!MODLAR[mode].bes || document.hidden) return;
+    if (saltHafta || !MODLAR[mode].bes || document.hidden) return;
     try { d = await loadWeek(); draw(); } catch {}
   }, 60000);
   const onR = () => { if (!$("#gr")) { removeEventListener("resize", onR); return; } draw(); };
@@ -6628,7 +7075,14 @@ async function pageDevice(id) {
   if (!dev) { shell("bilgisayarlar", `<a class="back" href="${urlKur("/pano")}" data-link>${ICON.left}Haftaya dön</a><div class="card"><p class="empty">Bu bilgisayar bulunamadı.</p></div>`, { authed: true }); return; }
   const sahipMi = !!(OTURUM.kullanici && OTURUM.kullanici.uye_id && dev.uye_id && dev.uye_id === OTURUM.kullanici.uye_id);
   if (!OTURUM.admin && !sahipMi) return pageYoneticiGerekli("bilgisayarlar");
-  const sb = saglayiciBilgi(d.saglayici || "claude");
+  const sgl = d.saglayici || "claude";
+  const spSgl = new URLSearchParams(location.search).get("saglayici");
+  const spH = new URLSearchParams(location.search).get("h");
+  const cihazOfisler = cihazOfisListesi(dev).filter((s) => ofisIzinli(s));
+  if (!spSgl && !cihazOfisteMi(dev, sgl) && cihazOfisler.length) {
+    return go(urlKur(`/pano/bilgisayar/${id}`, { h: spH, sgl: cihazOfisler[0] }));
+  }
+  const sb = saglayiciBilgi(sgl);
   const hariç = OTURUM.admin ? await api(`/api/yonetim/haric?id=${id}`).catch(() => []) : [];
   const rows = d.usage.filter((r) => r.device_id === id);
   const s = sumZero(); const byModel = new Map();
@@ -6637,17 +7091,30 @@ async function pageDevice(id) {
   const share = weekTotal ? Math.round((s.usd / weekTotal) * 100) : 0;
   const a = ago(dev.last_seen, d.now);
   const on = liveSetOf(d).has(id);
+  const gecmisHafta = d.start !== d.current;
+  const hParam = gecmisHafta ? d.start : null;
   const devWeeks = { ...d, weeks: d.weeks.map((w) => ({ start: w.start, usd: w.byDevice?.[id] || 0 })) };
   const models = [...byModel.entries()].sort((x, y) => y[1].usd - x[1].usd);
   const maxModUsd = models.length ? models[0][1].usd : 0;
   const rozetler = [cihazIkiliRozetHTML(dev), cihazHesapRozetleri(dev, d.hesapKilit)].filter(Boolean).join(" ");
+  const ofisDegistirHTML = cihazOfisler.length > 1
+    ? `<div class="ofis-secim" role="group" aria-label="Bilgisayarın ofis görünümü" style="margin-bottom:10px"><span class="muted" style="font-size:13px">Ofis:</span>${cihazOfisler.map((oId) => {
+        const ob = saglayiciBilgi(oId);
+        return `<a href="${urlKur(`/pano/bilgisayar/${id}`, { h: hParam, sgl: oId })}" data-link${oId === sgl ? ' aria-current="true"' : ""}>${ICON[ob.id]}${esc(ob.ad)}</a>`;
+      }).join("")}</div>`
+    : "";
+  const kayitsizOfisNotu = !cihazOfisteMi(dev, sgl)
+    ? `<div class="callout">${ICON[sb.id]}<div><b>Bu bilgisayar ${esc(sb.ad)} ofisine kayıtlı değil.</b> Yalnızca <b>${esc(paketEtiketUI(dev.izinli_saglayici))}</b> verisi gönderiyor.${cihazOfisler.length ? ` <a href="${urlKur(`/pano/bilgisayar/${id}`, { h: hParam, sgl: cihazOfisler[0] })}" data-link>${esc(saglayiciBilgi(cihazOfisler[0]).ad)} görünümüne geç →</a>` : ""}</div></div>`
+    : "";
 
   shell("bilgisayarlar", `
-    <a class="back" href="/pano${location.search}" data-link>${ICON.left}Haftaya dön</a>
+    <a class="back" href="${urlKur("/pano", { h: hParam, sgl })}" data-link>${ICON.left}Haftaya dön</a>
+    ${ofisDegistirHTML}
     ${weekHeader(devWeeks, `${esc(dev.label)}: ${money(s.usd)}`, `/pano/bilgisayar/${id}`)}
     <p class="lead">${short(s.tok)} token (${esc(sb.ad)}), haftanın %${share}'i. <span class="${a.stale && !on ? "warn" : ""}">${on ? "Şu an çalışıyor." : a.t.charAt(0).toUpperCase() + a.t.slice(1) + "."}</span></p>
     ${rozetler ? `<div class="hesap-rozetler" style="margin-top:8px">${rozetler}</div>` : ""}
-    <section class="card" aria-labelledby="h-gr"><div class="gr-head"><h2 id="h-gr">Kullanım grafiği</h2><div class="gr-kontroller"><div class="gr-modes" role="group" aria-label="Zaman aralığı"><button type="button" data-mode="saat" aria-pressed="true">1 saat</button><button type="button" data-mode="alti" aria-pressed="false">6 saat</button><button type="button" data-mode="dun" aria-pressed="false">24 saat</button><button type="button" data-mode="hafta" aria-pressed="false">Hafta</button></div><button type="button" class="gr-tur" id="gr-cizgi" aria-pressed="false" title="Birikimli dolar yükselişi çizgisi" aria-label="Birikimli dolar yükselişi çizgisi"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 12.5 5.6 8.8l2.8 1.7L13.8 3.8"/><circle cx="13.8" cy="3.8" r="1.3" fill="currentColor" stroke="none"/></svg><span>Çizgi</span></button></div></div>
+    ${kayitsizOfisNotu}
+    <section class="card" aria-labelledby="h-gr"><div class="gr-head"><h2 id="h-gr">Kullanım grafiği</h2><div class="gr-kontroller"><div class="gr-modes" role="group" aria-label="Zaman aralığı">${gecmisHafta ? `<button type="button" data-mode="hafta" aria-pressed="true">Hafta</button>` : `<button type="button" data-mode="saat" aria-pressed="true">1 saat</button><button type="button" data-mode="alti" aria-pressed="false">6 saat</button><button type="button" data-mode="dun" aria-pressed="false">24 saat</button><button type="button" data-mode="hafta" aria-pressed="false">Hafta</button>`}</div><button type="button" class="gr-tur" id="gr-cizgi" aria-pressed="false" title="Birikimli dolar yükselişi çizgisi" aria-label="Birikimli dolar yükselişi çizgisi"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 12.5 5.6 8.8l2.8 1.7L13.8 3.8"/><circle cx="13.8" cy="3.8" r="1.3" fill="currentColor" stroke="none"/></svg><span>Çizgi</span></button></div></div>
       <div class="gr-ozet"><p class="gsum"><b id="gtop"></b><span id="gtopl"></span></p><p class="muted" id="gkar"></p></div>
       <div class="chart" id="gr"></div><p class="visually-hidden" id="gsr" aria-live="polite"></p><p class="note" id="gnot"></p><div class="gdt" id="gdt" aria-live="polite"></div></section>
     <div class="split">
@@ -6670,6 +7137,11 @@ async function pageDevice(id) {
         ${cihazIzinDuzenleyiciHTML(dev)}
         <p class="izin-not">Gönderici ikilisi yalnızca seçtiğiniz sağlayıcıların kodunu içerir; diğer sağlayıcıların okuma kodu bile indirilmez.</p>
       </div>
+      ${(OTURUM.admin || (OTURUM.kullanici && OTURUM.kullanici.uye_id && dev.uye_id === OTURUM.kullanici.uye_id)) ? `<div class="izin-alan" style="margin-bottom:12px">
+        <span class="izin-alan-baslik">Masaüstü limit payı bildirimi</span>
+        ${cihazBildirimDuzenleyiciHTML(dev)}
+        <p class="izin-not">Kullandıkça: pay dolduğunda kullandığın sürece uyarır. Aşınca tek sefer: hafta başına 1 kez uyarır. Kapalı: bu bilgisayara limit uyarısı göndermez.</p>
+      </div>` : ""}
       ${kontrolBolumu(dev, d)}${onarKutuHTML(dev, d)}<p class="muted" style="margin-top:12px;margin-bottom:0">Eklendi: ${dLong(dev.created_at)}. ${osEtiket(dev) ? `İşletim sistemi: ${osEtiket(dev)}. ` : ""}Kimlik: ${dev.id.slice(0, 8)}. ${(dev.client_ver || 0) ? (dev.client_ver >= d.latest ? `Uygulama sürümü v${dev.client_ver}, güncel.` : `Gönderici sürümü v${dev.client_ver}; güncel sürüm v${d.latest}.`) : "Gönderici sürümü henüz bildirilmedi."}</p></section>
     ${OTURUM.admin ? `<section class="card" aria-labelledby="h-har"><h2 id="h-har">Hariç tutulan oturumlar</h2>
       <p class="muted">Bu oturumun kullanımı bu bilgisayarın toplamlarına ve grafiklerine sayılmaz. Kayıt sunucuda durur, geri alabilirsin.</p>
@@ -6679,9 +7151,10 @@ async function pageDevice(id) {
     </section>` : ""}
     <div class="danger-zone"><h2>Bilgisayarı kaldır</h2><p>Bu bilgisayarın tüm geçmiş verisi silinir ve gönderimleri artık kabul edilmez. Geri alınamaz.</p>
       <button class="btn btn-danger" type="button" id="del">Bilgisayarı kaldır</button></div>`, { authed: true });
-  wireChart(d, id);
+  wireChart(d, id, { saltHafta: gecmisHafta });
   onarKopyalaBagla();
   cihazIzinBagla(document, OTURUM.admin ? "/api/yonetim/cihaz-izin" : "/api/hesap/cihaz-izin", (etkin) => { dev.izinli_saglayici = etkin; });
+  cihazBildirimBagla(document, OTURUM.admin ? "/api/yonetim/cihaz-bildirim" : "/api/hesap/cihaz-bildirim", (mod) => { dev.bildirim_mod = mod; });
   const hf = $("#hf");
   if (hf) hf.onsubmit = async (e) => {
     e.preventDefault(); $("#hfe").textContent = "";
@@ -6689,9 +7162,12 @@ async function pageDevice(id) {
     catch (er) { $("#hfe").textContent = er.message; }
   };
   document.querySelectorAll("[data-geri]").forEach((b) => (b.onclick = async () => {
+    const sid = b.dataset.geri;
+    if (!(await onayIste({ baslik: "Hariç tutma kaldırılsın mı?", aciklama: `${sid.slice(0, 8)} oturumu yeniden grafiklere ve toplamlara dahil edilir.`, onayMetin: "Geri al", tehlike: false }))) return;
     $("#hfe").textContent = "";
-    try { await api("/api/yonetim/haric-sil", { method: "POST", body: JSON.stringify({ id, sid: b.dataset.geri }) }); route(); }
-    catch (er) { $("#hfe").textContent = er.message; }
+    b.disabled = true;
+    try { await api("/api/yonetim/haric-sil", { method: "POST", body: JSON.stringify({ id, sid }) }); route(); }
+    catch (er) { $("#hfe").textContent = er.message; b.disabled = false; }
   }));
   $("#rn").onsubmit = async (e) => {
     e.preventDefault(); $("#rne").textContent = "";
@@ -6780,36 +7256,52 @@ async function pageDevices() {
 
   const md = d.muhurDurum || null;
   const muhurBilgiHTML = md && md.aktif ? (md.zorunlu
-    ? `<div class="card" style="padding:14px 18px;margin-bottom:16px;border-left:3px solid var(--ok, #16a34a)">
+    ? `<div class="card" style="padding:14px 18px;margin-bottom:16px;border-color:color-mix(in oklab, var(--ok) 40%, var(--line))">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
           <b>${ICON.shield} Mühürlü Gönderici Kilidi Etkin (en az v${md.minSurum})</b>
           <span class="pill pill-ok">Sıkı doğrulama açık</span>
         </div>
         <p class="muted" style="margin:6px 0 0;font-size:13px">Tüm bilgisayarlar mühürlü sürüme geçti. Eski sürümlerden, özel betiklerden veya tek bayt değiştirilmiş programlardan gelen veriler otomatik reddedilir ve sistemde şüpheli olarak işaretlenir.</p>
       </div>`
-    : `<div class="card" style="padding:14px 18px;margin-bottom:16px;border-left:3px solid var(--warn, #d97706)">
+    : `<div class="card" style="padding:14px 18px;margin-bottom:16px;border-color:color-mix(in oklab, var(--warn) 45%, var(--line))">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
           <b>${ICON.shield} Mühürlü Gönderici Geçişi (v${md.minSurum})</b>
           <span class="pill">${(md.bekleyen || []).length} bilgisayar bekleniyor</span>
         </div>
         <p class="muted" style="margin:6px 0 0;font-size:13px">Henüz mühürlü sürüme geçmeyen bilgisayarlar (${esc((md.bekleyen || []).join(", ") || "yok")}) güncellenene kadar mevcut verileri alınmaya devam eder; tamamı güncellendiği anda eski ve mühürsüz sürümler otomatik olarak kapatılır.</p>
       </div>`) : "";
+  const ofisSayac = { claude: 0, chatgpt: 0, gemini: 0 };
+  for (const dv of d.devices) for (const oId of cihazOfisListesi(dv)) if (ofisSayac[oId] !== undefined) ofisSayac[oId]++;
 
   shell("bilgisayarlar", `
     <h1>Bilgisayarlar</h1>
     <p class="lead">${d.devices.length} bilgisayar bağlı. Ayrıntı için bir bilgisayarı seç veya ortak hesap kilitlerini aşağıdan yönet.</p>
     ${muhurBilgiHTML}
     <section class="card" aria-labelledby="h-cihaz-tablo">
-      <div class="card-head"><h2 id="h-cihaz-tablo">Bağlı bilgisayarlar</h2><span class="pill pill-accent">${ICON[sb.id]}<span>Haftalık sütun: ${esc(sb.ad)}</span></span></div>
-      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="h-cihaz-tablo"><table class="devlist"><thead><tr><th scope="col">Bilgisayar</th><th scope="col">Bu hafta (${esc(sb.ad)})</th><th scope="col">Durum</th><th scope="col" class="hide-sm">Eklendi</th></tr></thead>
-      <tbody>${d.devices.map((x) => {
+      <div class="card-head">
+        <h2 id="h-cihaz-tablo">Bağlı bilgisayarlar</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <div class="gr-modes" role="group" aria-label="Ofis filtresi">
+            <button type="button" data-cihaz-filtre="tumu" aria-pressed="true">Tümü (${d.devices.length})</button>
+            <button type="button" data-cihaz-filtre="claude" aria-pressed="false">Claude (${ofisSayac.claude})</button>
+            <button type="button" data-cihaz-filtre="chatgpt" aria-pressed="false">ChatGPT (${ofisSayac.chatgpt})</button>
+            <button type="button" data-cihaz-filtre="gemini" aria-pressed="false">Gemini (${ofisSayac.gemini})</button>
+          </div>
+          <span class="pill pill-accent">${ICON[sb.id]}<span>Haftalık sütun: ${esc(sb.ad)}</span></span>
+        </div>
+      </div>
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="h-cihaz-tablo"><table class="devlist yigin-tablo" style="--l2:'Bu hafta';--l3:'Durum';--l4:'Eklendi'"><thead><tr><th scope="col">Bilgisayar</th><th scope="col">Bu hafta (${esc(sb.ad)})</th><th scope="col">Durum</th><th scope="col">Eklendi</th></tr></thead>
+      <tbody id="cihaz-tablo-govde">${d.devices.map((x) => {
         const a = ago(x.last_seen, d.now);
+        const ofisler = cihazOfisListesi(x);
+        const buOfiste = cihazOfisteMi(x, sgl);
+        const hedefSgl = buOfiste ? sgl : (ofisler[0] || sgl);
         const rozetler = [cihazIkiliRozetHTML(x), cihazHesapRozetleri(x, d.hesapKilit)].filter(Boolean).join(" ");
-        return `<tr>
-          <td><a href="${urlKur(`/pano/bilgisayar/${x.id}`)}" data-link>${esc(x.label)}</a><small>${[osEtiket(x), x.client_ver ? `v${x.client_ver}` : "", x.id.slice(0, 8)].filter(Boolean).join(" · ")}</small>${rozetler ? `<div class="hesap-rozetler">${rozetler}</div>` : ""}${cihazIzinDuzenleyiciHTML(x)}</td>
-          <td class="usd">${money(per.get(x.id) || 0)}</td>
+        return `<tr data-cihaz-ofisler="${esc(ofisler.join(","))}">
+          <th scope="row"><a href="${urlKur(`/pano/bilgisayar/${x.id}`, { sgl: hedefSgl })}" data-link>${esc(x.label)}</a><small>${[osEtiket(x), x.client_ver ? `v${x.client_ver}` : "", x.id.slice(0, 8)].filter(Boolean).join(" · ")}</small>${rozetler ? `<div class="hesap-rozetler">${rozetler}</div>` : ""}${cihazIzinDuzenleyiciHTML(x)}</th>
+          <td class="usd">${buOfiste ? money(per.get(x.id) || 0) : `<span class="muted" title="Bu ofise kayıtlı değil">—</span>`}</td>
           <td class="${live.has(x.id) ? "" : a.stale ? "warn" : "muted"}">${live.has(x.id) ? `<span class="pill pill-ok">şu an çalışıyor</span>` : esc(a.t)}${ozelIstemciMi(x) ? `<br><span class="warn">Özel betik · Elle onarım gerekli</span>` : isOld(x, d) ? `<br><span class="warn">Gönderici güncel değil</span>` : ""}${isSus(x) ? `<br><span class="bad">Şüpheli${supheliOfisEtiketi(x) ? ` (${esc(supheliOfisEtiketi(x))})` : ""}: ayrıntı için aç</span>` : isWarn(x) ? `<br><span class="warn">Dikkat edilecek ayar var</span>` : ""}</td>
-          <td class="muted hide-sm">${dLong(x.created_at)}</td></tr>`;
+          <td class="muted">${dLong(x.created_at)}</td></tr>`;
       }).join("") || `<tr><td colspan="4" class="empty">Henüz bilgisayar yok. Aşağıdan bir eşleşme kodu üret.</td></tr>`}</tbody></table></div>
     </section>
     <section class="card" id="hesap-kilit" aria-labelledby="h-kilit">
@@ -6833,10 +7325,20 @@ async function pageDevices() {
       <p class="muted">Kısa bir mesaj yaz. Her bilgisayarın uygulaması bir sonraki çalışmasında (en geç 5 dakikada) bir kez gösterir. Yedi gün içinde ulaşmayan bildirim düşer.</p>
       <form id="bf">
         <div class="field"><label for="bb">Başlık</label><input id="bb" type="text" maxlength="60" required></div>
-        <div class="field"><label for="bm">Metin</label><input id="bm" type="text" maxlength="240" required><p class="muted hint">En fazla 240 karakter.</p></div>
+        <div class="field"><label for="bm">Metin</label><textarea id="bm" rows="2" maxlength="240" required></textarea><p class="muted hint">En fazla 240 karakter.</p></div>
         <button class="btn btn-ink" type="submit">Gönder</button>
       </form><p class="err" id="be" role="alert"></p>
       <ul class="blist" id="bl" role="list" aria-label="Son bildirimler"></ul></section>`, { authed: true });
+  document.querySelectorAll("[data-cihaz-filtre]").forEach((btn) => {
+    btn.onclick = () => {
+      const f = btn.dataset.cihazFiltre;
+      document.querySelectorAll("[data-cihaz-filtre]").forEach((x) => x.setAttribute("aria-pressed", String(x === btn)));
+      document.querySelectorAll("#cihaz-tablo-govde tr[data-cihaz-ofisler]").forEach((tr) => {
+        const l = (tr.dataset.cihazOfisler || "").split(",");
+        tr.hidden = f !== "tumu" && !l.includes(f);
+      });
+    };
+  });
   if (location.hash === "#hesap-kilit") $("#hesap-kilit")?.scrollIntoView({ behavior: "smooth", block: "start" });
   etkilesimliDogrulamaBagla($("#hesap-kilit"));
   document.querySelectorAll("[data-hizli-kilit-form]").forEach((f) => {
@@ -6895,7 +7397,7 @@ async function pageDevices() {
     if (left <= 0) { box.innerHTML = `<p class="warn" style="margin:0">"${esc(pending.label)}" için kodun süresi doldu. Yeni kod üret.</p>`; pending = null; return; }
     const o = OS[pending.os];
     const izinEtiket = paketEtiketUI(pending.izinli_saglayici);
-    box.innerHTML = `<p><b>${esc(pending.label)}</b> için kod <span class="code">${pending.code}</span> <span class="muted">(${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} kaldı · İkili: ${esc(izinEtiket)})</span></p>
+    box.innerHTML = `<p><b>${esc(pending.label)}</b> için kod <span class="code">${esc(pending.code)}</span> <span class="muted">(${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} kaldı · İkili: ${esc(izinEtiket)})</span></p>
       <p class="muted">${esc(o.not)}</p>${cmdBlock(o.kur(pending.code))}`;
   };
   cihazIzinBagla(document, "/api/yonetim/cihaz-izin");
@@ -6920,10 +7422,13 @@ async function pageDevices() {
   };
   bildirimCiz();
   $("#bl").onclick = async (e) => {
-    const id = Number(e.target.closest("[data-sil]")?.dataset.sil); if (!id) return;
+    const btn = e.target.closest("[data-sil]");
+    const id = Number(btn?.dataset.sil); if (!id) return;
+    if (!(await onayIste({ baslik: "Bildirim silinsin mi?", aciklama: "Henüz bu bildirimi almamış bilgisayarlara artık gösterilmez.", onayMetin: "Bildirimi sil" }))) return;
     $("#be").textContent = "";
+    btn.disabled = true;
     try { await api("/api/yonetim/bildirim-sil", { method: "POST", body: JSON.stringify({ id }) }); bildirimCiz(); }
-    catch (er) { $("#be").textContent = er.message; }
+    catch (er) { $("#be").textContent = er.message; btn.disabled = false; }
   };
   $("#bf").onsubmit = async (e) => {
     e.preventDefault(); $("#be").textContent = "";
@@ -6971,8 +7476,15 @@ function degisimNoktalari(seri) {
   return out;
 }
 
-function olcutlerOf(sgl) {
+function olcutlerOf(sgl, havuz = "ana") {
   if (sgl === "gemini") {
+    if (havuz === "3p") {
+      return [
+        { k: "usd_3p", ad: "API karşılığı, Claude & GPT modelleri", usd: true },
+        { k: "tok_3p", ad: "Claude & GPT modelleri token", usd: false },
+        { k: "usd", ad: "API karşılığı, tüm modeller (Gemini dahil)", usd: true },
+      ];
+    }
     return [
       { k: "usd_fablesiz", ad: "API karşılığı, Gemini modelleri (Claude & GPT hariç)", usd: true },
       { k: "tok_ana", ad: "Gemini modelleri token (Claude & GPT hariç)", usd: false },
@@ -6996,7 +7508,7 @@ const EN_AZ_DEGER = 3; // doğru uydurmak için gereken farklı yüzde sayısı
 // Tüm analiz: noktalar, ölçütler için doğru, en iyi uyum ve ardışık değişimler arası aralıklar.
 function limitAnaliz(d) {
   const sgl = d.saglayici || "claude";
-  const aktifOlcutler = olcutlerOf(sgl);
+  const aktifOlcutler = olcutlerOf(sgl, d.havuz);
   const anaAnahtar = aktifOlcutler[0].k;
   const pts = degisimNoktalari(d.seri || []).map((p) => {
     const o = { t: p.t, pct: p.pct };
@@ -7131,17 +7643,23 @@ function wireZaman(A, d) {
 
 function limitRender(d) {
   const sgl = d.saglayici || "claude";
+  const havuz3p = sgl === "gemini" && d.havuz === "3p";
   const sb = saglayiciBilgi(sgl);
   const A = limitAnaliz(d);
   const L = d.etkin;
   const anaK = A.anaAnahtar || "usd";
   const cum = L ? birikimli(d.saatlik, Math.min(d.now, d.end), anaK) : 0;
-  const anaModelAciklama = sgl === "gemini" ? "Gemini modelleri (Claude & GPT özel kotası hariç)" : "tüm modeller";
+  const anaModelAciklama = sgl === "gemini"
+    ? (havuz3p ? "Claude & GPT modelleri (özel kota)" : "Gemini modelleri (Claude & GPT özel kotası hariç)")
+    : "tüm modeller";
+  const havuzEtiket = sgl === "gemini"
+    ? (havuz3p ? "Claude & GPT özel kotası" : "Gemini modelleri limiti")
+    : "limit";
   let baslik, ozet;
   if (A.yeterli && A.iyi && A.usdFit) {
     baslik = `%1 limit ≈ ${money(1 / A.usdFit.b)}`;
     ozet = `Uyum R² ${pctFmt(A.usdFit.r2)}, ${A.usdFit.n} okumaya dayanıyor. `
-      + `Bu hafta ${sgl === "gemini" ? "Gemini modelleri limiti" : "limit"} %${pctFmt(L.pct)}, harcama ${money(cum)} ${esc(sb.apiAd)} karşılığı (${anaModelAciklama}). `
+      + `Bu hafta ${havuzEtiket} %${pctFmt(L.pct)}, harcama ${money(cum)} ${esc(sb.apiAd)} karşılığı (${anaModelAciklama}). `
       + `Yüzdenin yükselişi en çok <b>${esc(A.iyi.ad)}</b> ölçüsüyle uyumlu (R² ${pctFmt(A.iyi.fit.r2)}).`;
   } else if (A.yeterli) {
     baslik = "Okumalar harcamayla uyuşmuyor";
@@ -7159,22 +7677,26 @@ function limitRender(d) {
         <div class="legend lg-leg"><span><i class="ln" style="background:var(--accent)"></i>Gerçek limit</span>${S0.beklenen ? `<span><i class="ln" style="background:var(--screen-on)"></i>Harcamadan beklenen${S0.yaklasik ? " (yaklaşık ölçek)" : ""}</span>` : ""}</div>
         <div class="chart" id="lg"></div><p class="visually-hidden" id="lgsr" aria-live="polite"></p>
         <p class="note">${not}</p></section>`
-    : `<section class="card" aria-labelledby="h-lg"><h2 id="h-lg">Limit ve harcama</h2><p class="empty">Bu hafta için ${esc(sb.ad)} limit okuma kaydı yok.</p></section>`;
+    : `<section class="card" aria-labelledby="h-lg"><h2 id="h-lg">Limit ve harcama</h2><p class="empty">Bu hafta için ${esc(sb.ad)}${havuz3p ? " (Claude &amp; GPT özel kotası)" : ""} limit okuma kaydı yok.</p></section>`;
   const kars = A.yeterli ? `<section class="card veri-kart" aria-labelledby="h-ol"><h2 id="h-ol">Ölçü karşılaştırması</h2>
       <div class="table-wrap" tabindex="0" role="region" aria-labelledby="h-ol"><table><thead><tr><th scope="col">Ölçü</th><th scope="col">%1 başına</th><th scope="col">Uyum (R²)</th><th scope="col">Nokta</th></tr></thead>
       <tbody>${A.olcutler.map((m) => `<tr${A.iyi === m ? ' class="best"' : ""}><td>${esc(m.ad)}</td><td>${m.gecerli ? birimYaz(m, 1 / m.fit.b) : "—"}</td><td>${m.fit ? pctFmt(m.fit.r2) : "—"}</td><td>${m.fit ? m.fit.n : A.pts.length}</td></tr>`).join("")}</tbody></table></div>
       <p class="note">Her ölçü için limit yüzdesi, birikmiş kullanıma karşı doğrusal olarak uydurulur. R² 1'e yaklaştıkça yüzde o ölçüyle daha düzgün yükseliyor demektir.</p></section>` : "";
   const aral = A.araliklar.length ? `<section class="card veri-kart" aria-labelledby="h-ar"><h2 id="h-ar">Yüzde değişimleri arası</h2>
       <div class="table-wrap" tabindex="0" role="region" aria-labelledby="h-ar"><table><thead><tr><th scope="col">Aralık</th><th scope="col">Değişim</th><th scope="col">Harcanan</th><th scope="col">%1 başına</th>${A.usdFit ? '<th scope="col">Beklenen</th><th scope="col">Sapma</th>' : ""}</tr></thead>
-      <tbody>${A.araliklar.map((r) => `<tr><td>${dTime(r.bas)} – ${dTime(r.son)}</td><td>+%${pctFmt(r.dp)}</td><td>${money(r.usd)}</td><td>${r.basina === null ? "—" : money(r.basina)}</td>${A.usdFit ? `<td>${money(r.beklenen)}</td><td>${isaretli(r.sapma)}</td>` : ""}</tr>`).join("")}</tbody></table></div>
+      <tbody>${A.araliklar.map((r) => `<tr><td>${dTime(r.bas)} – ${dTime(r.son)}</td><td>${r.dp < 0 ? "−" : "+"}%${pctFmt(Math.abs(r.dp))}</td><td>${money(r.usd)}</td><td>${r.basina === null ? "—" : money(r.basina)}</td>${A.usdFit ? `<td>${money(r.beklenen)}</td><td>${isaretli(r.sapma)}</td>` : ""}</tr>`).join("")}</tbody></table></div>
       <p class="note">Tutarlar ${esc(sb.apiAd)} karşılığı, ${anaModelAciklama}. ${A.usdFit ? "Eksi sapma, limitin bu bilgisayarlardaki harcamanın açıkladığından fazla yükseldiği anlamına gelir; başka yerde kullanım olabilir." : "Doğru uydurulunca beklenen tutar ve sapma da görünür."}</p></section>` : "";
   const ham = (d.ham || []).slice(0, 50);
   const hamT = !ham.length ? "" : `<section class="card veri-kart" aria-labelledby="h-hm"><h2 id="h-hm">Son okumalar</h2>${ham.length
     ? `<div class="table-wrap" tabindex="0" role="region" aria-labelledby="h-hm"><table><thead><tr><th scope="col">Zaman</th><th scope="col">Bilgisayar</th><th scope="col">Haftalık</th></tr></thead>
-      <tbody>${ham.map((r) => `<tr><td>${dTime(r.t)}</td><td>${esc(r.device)}</td><td>%${pctFmt(r.w_pct)}${r.eski ? ' <small class="muted">sayılmadı</small>' : ""}</td></tr>`).join("")}</tbody></table></div>
-      <p class="note">Bilgisayarlar aynı ortak hesabı okur. Boştaki bir oturum eski yüzdesini yeniden gönderebilir; panel her pencerenin en yüksek değerini esas alır${d.taban_t ? `, ${dTime(d.taban_t)} öncesindeki okumaları saymaz` : ""}.</p>`
+      <tbody>${ham.map((r) => `<tr><td>${dTime(r.t)}</td><td>${esc(r.device)}${r.kaynak === "app" ? ' <span class="pill">App</span>' : r.kaynak === "cli" ? ' <span class="pill">CLI</span>' : r.kaynak === "elle" ? ' <span class="pill">Elle</span>' : ""}</td><td>%${pctFmt(r.w_pct)}${r.eski ? ' <small class="muted">sayılmadı</small>' : ""}</td></tr>`).join("")}</tbody></table></div>
+      <p class="note">Bilgisayarlar aynı ortak hesabı okur. Claude masaüstü uygulaması (App) önceliklidir; App verisi yoksa (veya 2 saatten eskiyse) Claude Code CLI yedek alınır ve en son güncellenen okuma esas alınır${d.taban_t ? `, ${dTime(d.taban_t)} öncesindeki okumaları saymaz` : ""}.</p>`
     : ""}</section>`;
-  shell("limit", `${weekHeader(d, esc(baslik), "/pano/limit")}<p class="lead">${ozet}</p>${grafik}${kars}${aral}${hamT}`, { authed: true });
+  const hParam = d.start === d.current ? null : d.start;
+  const havuzSecim = sgl === "gemini"
+    ? `<div class="ofis-secim" role="group" aria-label="Gemini kota havuzu"><span class="muted" style="font-size:13px">Kota havuzu:</span><a href="${urlKur("/pano/limit", { h: hParam, sgl: "gemini", havuz: null })}" data-link${!havuz3p ? ' aria-current="true"' : ""}>${ICON.gemini}Gemini Modelleri (Ana Kota)</a><a href="${urlKur("/pano/limit", { h: hParam, sgl: "gemini", havuz: "3p" })}" data-link${havuz3p ? ' aria-current="true"' : ""}>${ICON.claude}Claude &amp; GPT (Özel Kota)</a></div>`
+    : "";
+  shell("limit", `${havuzSecim}${weekHeader(d, esc(baslik), "/pano/limit", { havuz: havuz3p ? "3p" : null })}<p class="lead">${ozet}</p>${grafik}${kars}${aral}${hamT}`, { authed: true });
   wireZaman(A, d);
 }
 async function pageLimit() {
@@ -7184,9 +7706,11 @@ async function pageLimit() {
     const sp = new URLSearchParams(location.search);
     const h = sp.get("h");
     const sgl = aktifSaglayici();
+    const havuz = sgl === "gemini" && sp.get("havuz") === "3p" ? "3p" : null;
     const q = new URLSearchParams();
     if (h) q.set("start", h);
     if (sgl !== "claude") q.set("saglayici", sgl);
+    if (havuz) q.set("havuz", havuz);
     const qs = q.toString();
     d = await api("/api/limit-analiz" + (qs ? `?${qs}` : ""));
     if (d && d.ayar) uygulaSistemAyar(d.ayar);
@@ -7211,10 +7735,56 @@ const ORNEK_ZAMAN_DILIMLERI = [
   "America/New_York", "America/Chicago", "America/Los_Angeles", "Asia/Baku", "Asia/Dubai", "Asia/Tokyo",
 ];
 
-function yerelTarihSaatDegeri(tsSec) {
-  const dt = new Date((tsSec || Math.floor(Date.now() / 1000)) * 1000);
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:00`;
+function yerelTarihSaatDegeri(tsSec, tz = AKTIF_TZ, dakikali = false) {
+  const ms = (tsSec || Math.floor(Date.now() / 1000)) * 1000;
+  try {
+    const prt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date(ms));
+    const al = (k) => prt.find((x) => x.type === k)?.value || "00";
+    const sa = String(Number(al("hour")) % 24).padStart(2, "0");
+    const dk = dakikali ? String(Number(al("minute")) % 60).padStart(2, "0") : "00";
+    return `${al("year")}-${al("month")}-${al("day")}T${sa}:${dk}`;
+  } catch {
+    const dt = new Date(ms);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${dakikali ? pad(dt.getMinutes()) : "00"}`;
+  }
+}
+
+function yerelTarihSaatCoz(deger, tz = AKTIF_TZ) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(deger || "").trim());
+  if (!m) return NaN;
+  try {
+    const hedefMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), 0);
+    const fmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    const duvarMs = (utcMs) => {
+      const prt = fmt.formatToParts(new Date(utcMs));
+      const al = (k) => Number(prt.find((x) => x.type === k)?.value || 0);
+      return Date.UTC(al("year"), al("month") - 1, al("day"), al("hour") % 24, al("minute"), al("second"));
+    };
+    let tahmin = hedefMs;
+    for (let i = 0; i < 2; i++) tahmin -= duvarMs(tahmin) - hedefMs;
+    return Math.floor(tahmin / 1000);
+  } catch {
+    const ms = new Date(deger).getTime();
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : NaN;
+  }
 }
 
 function saatSecenekleri(secili) {
@@ -7435,9 +8005,13 @@ async function pageSettings(bolum = "genel") {
       try {
         const r = await api(zorla ? "/api/sistem-guncelleme?zorla=1" : "/api/sistem-guncelleme");
         if (!$("#sis-surum-rozet")) return;
-        const mSurum = Number(r && r.mevcut_surum) || 41;
+        const mSurum = Number(r && r.mevcut_surum) || 42;
         const sSurum = Number(r && r.son_surum) || mSurum;
-        const guvenliUrl = r && typeof r.indir_url === "string" && r.indir_url.startsWith("https://") ? r.indir_url : `${GITHUB_URL}/releases`;
+        let guvenliUrl = `${GITHUB_URL}/releases`;
+        try {
+          const u = new URL(String((r && r.indir_url) || ""));
+          if (u.protocol === "https:" && (u.hostname === "github.com" || u.hostname.endsWith(".github.com"))) guvenliUrl = u.href;
+        } catch {}
         if (r && r.guncel === false && sSurum > mSurum) {
           rz.className = "pill pill-accent";
           rz.textContent = `Yeni sürüm: v${sSurum}`;
@@ -7452,7 +8026,7 @@ async function pageSettings(bolum = "genel") {
       } catch {
         if ($("#sis-surum-rozet")) {
           rz.className = "pill";
-          rz.textContent = "v41";
+          rz.textContent = "v42";
           dt.textContent = "GitHub sürüm bilgisi şu an sorgulanamadı.";
         }
       }
@@ -7588,9 +8162,10 @@ async function pageSettings(bolum = "genel") {
     for (const dv of d.devices) if (dv.uye_id) cihazSayi.set(dv.uye_id, (cihazSayi.get(dv.uye_id) || 0) + 1);
     const tumGruplar = gruplar(d, new Map(), { tumu: true });
     const groups = gruplar(d, new Map());
+    const ortakGruplar = groups.filter((g) => !ayriHesapGrubuMu(g, sglU));
     const ofisteki = new Set(groups.map((g) => g.id));
     const kullananlar = ofisKullananlar(d);
-    const esitPay = groups.length ? Math.round((100 / groups.length) * 10) / 10 : 100;
+    const esitPay = ortakGruplar.length ? Math.round((100 / ortakGruplar.length) * 10) / 10 : 100;
     const gorunumler = { ...((ayar.ofis && ayar.ofis.gorunumler) || {}) };
     const ofisUyeKarti = `<section class="card" aria-labelledby="h-ofis-uyeler">
         <h2 id="h-ofis-uyeler">${esc(temaU.ad)} Üyeleri</h2>
@@ -7599,14 +8174,15 @@ async function pageSettings(bolum = "genel") {
           <fieldset class="ayar-kutu-grup">
             <legend>Kadro belirleme</legend>
             <div class="radyo-satir">
-              <span class="radyo-eleman"><input type="radio" id="ou-oto" name="ofisUyeMod" value="oto"${eff.ofisUyeler ? "" : " checked"}><label for="ou-oto">Otomatik (${sglU === "claude" ? "tüm üyeler" : `son haftalarda ${esc(saglayiciBilgi(sglU).ad)} kullananlar`})</label></span>
+              <span class="radyo-eleman"><input type="radio" id="ou-oto" name="ofisUyeMod" value="oto"${eff.ofisUyeler ? "" : " checked"}><label for="ou-oto">Otomatik (${sglU === "claude" ? "Claude bilgisayarı olan üyeler" : `son haftalarda ${esc(saglayiciBilgi(sglU).ad)} kullanan veya bu ofise özel üyeler`})</label></span>
               <span class="radyo-eleman"><input type="radio" id="ou-elle" name="ofisUyeMod" value="elle"${eff.ofisUyeler ? " checked" : ""}><label for="ou-elle">Elle seç</label></span>
             </div>
           </fieldset>
           ${tumGruplar.length ? `<div class="uye-secim-liste" id="ou-liste">${tumGruplar.map((g) => {
             const secili = eff.ofisUyeler ? eff.ofisUyeler.includes(g.id) : ofisteki.has(g.id);
-            const kullaniyor = g.devs.some((dv) => kullananlar.has(dv.id));
-            return `<label><input type="checkbox" name="ofisUye" value="${esc(g.id)}"${secili ? " checked" : ""}> <span>${esc(g.ad)}</span><small>${kullaniyor ? "kullanıyor" : g.devs.length ? `${g.devs.length} bilgisayar` : "bilgisayar yok"}</small></label>`;
+            const ofisDevler = g.devs.filter((dv) => cihazOfisteMi(dv, sglU));
+            const kullaniyor = ofisDevler.some((dv) => kullananlar.has(dv.id));
+            return `<label><input type="checkbox" name="ofisUye" value="${esc(g.id)}"${secili ? " checked" : ""}> <span>${esc(g.ad)}</span><small>${kullaniyor ? `kullanıyor (${ofisDevler.length} bilgisayar)` : ofisDevler.length ? `${ofisDevler.length} bilgisayar` : "bu ofiste bilgisayarı yok"}</small></label>`;
           }).join("")}</div>` : `<p class="muted">Henüz üye veya bilgisayar yok.</p>`}
           <div class="durum-satir">
             <button type="submit" class="btn btn-ink">Ofis kadrosunu kaydet</button>
@@ -7678,16 +8254,17 @@ async function pageSettings(bolum = "genel") {
           <fieldset class="ayar-kutu-grup">
             <legend>Paylaşım yöntemi</legend>
             <div class="radyo-satir">
-              <span class="radyo-eleman"><input type="radio" id="pm-esit" name="payModu" value="esit"${eff.payModu !== "ozel" ? " checked" : ""}><label for="pm-esit">Eşit paylaşım (${groups.length ? `kişi başı %${pctFmt(100 / groups.length)}` : "otomatik"})</label></span>
+              <span class="radyo-eleman"><input type="radio" id="pm-esit" name="payModu" value="esit"${eff.payModu !== "ozel" ? " checked" : ""}><label for="pm-esit">Eşit paylaşım (${ortakGruplar.length ? `kişi başı %${pctFmt(100 / ortakGruplar.length)}` : "otomatik"})</label></span>
               <span class="radyo-eleman"><input type="radio" id="pm-ozel" name="payModu" value="ozel"${eff.payModu === "ozel" ? " checked" : ""}><label for="pm-ozel">Özel ağırlık / yüzde</label></span>
             </div>
           </fieldset>
           ${groups.length ? `<div class="pay-satir-liste" id="pay-liste">${groups.map((g) => {
+            const ayri = ayriHesapGrubuMu(g, sglU);
             const ham = eff.ozelPaylar && Number.isFinite(Number(eff.ozelPaylar[g.id])) ? Number(eff.ozelPaylar[g.id]) : esitPay;
-            return `<div class="pay-satir" data-pay-grup="${esc(g.id)}">
-              <div><label for="pay-${esc(g.id)}" style="margin:0;color:var(--ink)"><b>${esc(g.ad)}</b></label><small class="muted" style="display:block">${g.devs.length ? `${g.devs.length} bilgisayar` : "bilgisayar yok"}</small></div>
-              <div><input id="pay-${esc(g.id)}" name="pay_${esc(g.id)}" type="number" inputmode="decimal" min="0" max="1000" step="0.5" value="${ham}" data-pay-girdi="${esc(g.id)}"></div>
-              <div class="pay-onizleme" data-pay-onizleme="${esc(g.id)}">Hakkı: %0</div>
+            return `<div class="pay-satir" data-pay-grup="${esc(g.id)}"${ayri ? ' data-ayri-hesap="1"' : ""}>
+              <div><label for="pay-${esc(g.id)}" style="margin:0;color:var(--ink)"><b>${esc(g.ad)}</b></label><small class="muted" style="display:block">${ayri ? "ayrı hesap (ortak kotaya dahil değil)" : g.devs.length ? `${g.devs.length} bilgisayar` : "bilgisayar yok"}</small></div>
+              <div><input id="pay-${esc(g.id)}" name="pay_${esc(g.id)}" type="number" inputmode="decimal" min="0" max="1000" step="0.5" value="${ayri ? 0 : ham}" data-pay-girdi="${esc(g.id)}"${ayri ? ' data-pay-ayri="1"' : ""}></div>
+              <div class="pay-onizleme" data-pay-onizleme="${esc(g.id)}">${ayri ? "Ayrı hesap" : "Hakkı: %0"}</div>
             </div>`;
           }).join("")}</div>` : `<p class="muted">Kota payı tanımlamak için önce bu ofise üye seçin.</p>`}
           <div class="durum-satir">
@@ -7746,6 +8323,8 @@ async function pageSettings(bolum = "genel") {
     });
     document.querySelectorAll("[data-uye-sil]").forEach((b) => {
       b.onclick = async () => {
+        const uye = uyeler.find((x) => x.id === b.dataset.uyeSil);
+        if (!(await onayIste({ baslik: `${uye ? uye.ad : "Üye"} silinsin mi?`, aciklama: "Bu ekip üyesi kaydı kaldırılır.", onayMetin: "Üyeyi sil" }))) return;
         const dr = $("#uye-ekle-durum");
         b.disabled = true;
         try { await api("/api/yonetim/uye-sil", { method: "POST", body: JSON.stringify({ id: b.dataset.uyeSil }) }); OFIS.anahtar = ""; pageSettings("uyeler"); }
@@ -7783,21 +8362,29 @@ async function pageSettings(bolum = "genel") {
 
     const payOnizleGuncelle = () => {
       const ozelMi = $("#pm-ozel")?.checked;
-      const girdiler = [...document.querySelectorAll("[data-pay-girdi]")];
-      if (!girdiler.length) return;
-      girdiler.forEach((inp) => { inp.disabled = !ozelMi; });
+      const tumGirdiler = [...document.querySelectorAll("[data-pay-girdi]")];
+      if (!tumGirdiler.length) return;
+      const ortakGirdiler = tumGirdiler.filter((inp) => !inp.dataset.payAyri);
+      tumGirdiler.forEach((inp) => {
+        inp.disabled = !ozelMi || !!inp.dataset.payAyri;
+        if (inp.dataset.payAyri) {
+          const el = $(`[data-pay-onizleme="${CSS.escape(inp.dataset.payGirdi)}"]`);
+          if (el) el.textContent = "Ayrı hesap";
+        }
+      });
+      if (!ortakGirdiler.length) return;
       if (!ozelMi) {
-        const p = 100 / girdiler.length;
-        girdiler.forEach((inp) => {
+        const p = 100 / ortakGirdiler.length;
+        ortakGirdiler.forEach((inp) => {
           const el = $(`[data-pay-onizleme="${CSS.escape(inp.dataset.payGirdi)}"]`);
           if (el) el.textContent = `Hakkı: %${pctFmt(p)}`;
         });
         return;
       }
-      const degerler = girdiler.map((inp) => { const v = Number(inp.value); return Number.isFinite(v) && v >= 0 ? v : 0; });
+      const degerler = ortakGirdiler.map((inp) => { const v = Number(inp.value); return Number.isFinite(v) && v >= 0 ? v : 0; });
       const top = degerler.reduce((a, b) => a + b, 0);
-      girdiler.forEach((inp, i) => {
-        const p = top > 0 ? (degerler[i] / top) * 100 : 100 / girdiler.length;
+      ortakGirdiler.forEach((inp, i) => {
+        const p = top > 0 ? (degerler[i] / top) * 100 : 100 / ortakGirdiler.length;
         const el = $(`[data-pay-onizleme="${CSS.escape(inp.dataset.payGirdi)}"]`);
         if (el) el.textContent = `Hakkı: %${pctFmt(p)}`;
       });
@@ -7806,7 +8393,7 @@ async function pageSettings(bolum = "genel") {
     payOnizleGuncelle();
     const esitleBtn = $("#btn-pay-esitle");
     if (esitleBtn) esitleBtn.onclick = () => {
-      const girdiler = [...document.querySelectorAll("[data-pay-girdi]")];
+      const girdiler = [...document.querySelectorAll("[data-pay-girdi]")].filter((inp) => !inp.dataset.payAyri);
       const v = girdiler.length ? Math.round((100 / girdiler.length) * 10) / 10 : 100;
       girdiler.forEach((inp) => { inp.value = v; });
       payOnizleGuncelle();
@@ -7966,12 +8553,17 @@ async function pageSettings(bolum = "genel") {
           ${["chatgpt", "gemini"].map((sId) => {
             const sb = saglayiciBilgi(sId);
             const sLim = sglVeri[sId]?.limit || {};
+            const cPct = sId === "gemini" && Number.isFinite(sLim.ham?.claude_models_used_percentage) ? sLim.ham.claude_models_used_percentage : null;
             return `<form class="ayar-kutu-grup" style="margin:0" method="POST" action="/api/yonetim/saglayici-yuzde" data-sgl-ayar-form="${sId}" aria-labelledby="h-lim-${sId}">
-              <h3 id="h-lim-${sId}" style="margin:0 0 10px;font-size:15px;display:flex;align-items:center;justify-content:space-between">${esc(sb.ad)} <span class="pill">${sLim.pct !== null && sLim.pct !== undefined ? `%${pctFmt(sLim.pct)}` : "Okunmadı"}</span></h3>
+              <h3 id="h-lim-${sId}" style="margin:0 0 10px;font-size:15px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px"><span>${esc(sb.ad)}</span><span style="display:inline-flex;gap:6px;flex-wrap:wrap"><span class="pill">${sLim.pct !== null && sLim.pct !== undefined ? `${sId === "gemini" ? "Gemini " : ""}%${pctFmt(sLim.pct)}` : "Okunmadı"}</span>${sId === "gemini" && cPct !== null ? `<span class="pill pill-accent">3P %${pctFmt(cPct)}</span>` : ""}</span></h3>
               <div class="ayar-alan" style="margin-bottom:10px">
-                <label for="sp-${sId}">Haftalık yüzde (%)</label>
-                <input id="sp-${sId}" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" required value="${sLim.pct !== null && sLim.pct !== undefined ? sLim.pct : ""}" placeholder="0 – 100">
+                <label for="sp-${sId}">${sId === "gemini" ? "Gemini modelleri haftalık (%)" : "Haftalık yüzde (%)"}</label>
+                <input id="sp-${sId}" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" ${sId === "gemini" ? "" : "required "}value="${sLim.pct !== null && sLim.pct !== undefined ? sLim.pct : ""}" placeholder="0 – 100">
               </div>
+              ${sId === "gemini" ? `<div class="ayar-alan" style="margin-bottom:10px">
+                <label for="scp-gemini">Claude &amp; GPT özel kotası (%)</label>
+                <input id="scp-gemini" name="cpct" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="${cPct !== null ? cPct : ""}" placeholder="İsteğe bağlı (0 – 100)">
+              </div>` : ""}
               <label class="ak-etiket" for="se-${sId}" style="margin-bottom:12px">
                 <input type="checkbox" id="se-${sId}" name="eskiSil" class="ak-kutu" checked>
                 <span>Daha yüksek eski okumaları da temizle</span>
@@ -7980,6 +8572,33 @@ async function pageSettings(bolum = "genel") {
                 <button type="submit" class="btn btn-ink btn-sm">Kaydet</button>
                 <button type="button" class="btn btn-plain btn-sm" data-sgl-ayar-sifirla="${sId}">Sıfırla</button>
                 <span class="kayit-durum" data-sgl-ayar-durum="${sId}" role="status" aria-live="polite"></span>
+              </div>
+            </form>`;
+          }).join("")}
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="h-kullanim-taban">
+        <h2 id="h-kullanim-taban">Hesap Değişimi ve Dönem Başlangıç Kesimi</h2>
+        <p class="card-sub">Haftalık sıfırlama günü değişmeden hafta ortasında yeni ortak hesaba geçildiğinde (örneğin Salı 19:00), eski hesabın o haftadaki harcamalarını ve önceki limit okumalarını dışarıda bırakmak için başlangıç kesimi ayarlayabilirsin. Ortak hesap kilidi değiştirildiğinde otomatik olarak da ayarlanır.</p>
+        <div class="ayar-grid">
+          ${SAGLAYICILAR.map((p) => {
+            const aktifT = (ayar.saglayiciKullanimTaban && ayar.saglayiciKullanimTaban[p.id]) || 0;
+            const dVeri = sglVeri[p.id] || claudeD;
+            return `<form class="ayar-kutu-grup" style="margin:0" method="POST" action="/api/yonetim/kullanim-taban" data-kullanim-taban-form="${p.id}" aria-labelledby="h-kt-${p.id}">
+              <h3 id="h-kt-${p.id}" style="margin:0 0 8px;font-size:15px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <span>${ICON[p.id]} ${esc(p.ad)}</span>
+                <span class="pill ${aktifT > 0 ? "pill-accent" : ""}">${aktifT > 0 ? `${esc(dTime(aktifT))} sonrası` : "Kesim yok"}</span>
+              </h3>
+              <div class="ayar-alan" style="margin-bottom:10px">
+                <label for="kt-t-${p.id}">Başlangıç tarih ve saati (${esc(AKTIF_TZ)})</label>
+                <input id="kt-t-${p.id}" name="tarihSaat" type="datetime-local" step="60" required value="${yerelTarihSaatDegeri(aktifT || dVeri.now, AKTIF_TZ, true)}">
+              </div>
+              <div class="durum-satir" style="margin-top:0">
+                <button type="submit" class="btn btn-ink btn-sm">Uygula</button>
+                <button type="button" class="btn btn-plain btn-sm" data-kt-simdi="${p.id}">Şu an</button>
+                ${aktifT > 0 ? `<button type="button" class="btn btn-danger btn-sm" data-kt-sil="${p.id}">Kesimi kaldır</button>` : ""}
+                <span class="kayit-durum" data-kt-durum="${p.id}" role="status" aria-live="polite"></span>
               </div>
             </form>`;
           }).join("")}
@@ -8047,12 +8666,12 @@ async function pageSettings(bolum = "genel") {
           <div class="ayar-grid">
             <div class="ayar-alan">
               <label for="mk-cihaz">Bilgisayar</label>
-              <select id="mk-cihaz" name="device_id" required>${claudeD.devices.map((dv) => `<option value="${esc(dv.id)}">${esc(dv.label)}</option>`).join("")}</select>
+              <select id="mk-cihaz" name="device_id" required>${claudeD.devices.map((dv) => `<option value="${esc(dv.id)}">${esc(dv.label)} [${esc(paketEtiketUI(dv.izinli_saglayici))}]</option>`).join("")}</select>
             </div>
             <div class="ayar-alan">
-              <label for="mk-saat">Tarih ve saat dilimi</label>
-              <input id="mk-saat" name="tarihSaat" type="datetime-local" step="3600" required value="${yerelTarihSaatDegeri(claudeD.now)}">
-              <p class="ayar-ipucu">Kayıt seçilen saatin başlangıcına işlenir.</p>
+              <label for="mk-saat">Tarih ve saat (${esc(AKTIF_TZ)})</label>
+              <input id="mk-saat" name="tarihSaat" type="datetime-local" step="3600" required value="${yerelTarihSaatDegeri(claudeD.now, AKTIF_TZ)}">
+              <p class="ayar-ipucu">Pano saat dilimine (${esc(AKTIF_TZ)}) göre seçilen saatin başlangıcına işlenir.</p>
             </div>
             <div class="ayar-alan">
               <label for="mk-model">Model adı</label>
@@ -8092,14 +8711,18 @@ async function pageSettings(bolum = "genel") {
         ${manuelListe.length ? `<div class="table-wrap" tabindex="0" role="region" aria-labelledby="h-manuel-liste">
           <table class="yigin-tablo" style="--l2:'Saat';--l3:'Model';--l4:'API Karşılığı';--l5:'Token';--l6:'İşlem'">
             <thead><tr><th scope="col">Bilgisayar</th><th scope="col">Saat</th><th scope="col">Model</th><th scope="col">API Karşılığı</th><th scope="col">Token</th><th scope="col">İşlem</th></tr></thead>
-            <tbody>${manuelListe.map((r) => `<tr>
+            <tbody>${manuelListe.map((r) => {
+              const mkSgl = r.model?.startsWith("agy-") || r.model?.startsWith("gemini-") ? "gemini" : r.model?.startsWith("claude-") ? "claude" : "chatgpt";
+              const mkSb = saglayiciBilgi(mkSgl);
+              return `<tr>
               <th scope="row">${esc(r.cihaz_ad)}</th>
               <td>${esc(dTime(r.hour))}</td>
-              <td><span class="model-etiket">${esc(modelKisaAd(r.model))}</span></td>
+              <td><span class="model-etiket">${esc(modelKisaAd(r.model))}</span> <span class="pill" style="margin-inline-start:4px">${ICON[mkSb.id]}<span>${esc(mkSb.ad)}</span></span></td>
               <td class="usd">${usd2.format(r.usd)}</td>
               <td>${nf.format(r.tok)}</td>
               <td><button type="button" class="btn btn-danger btn-sm" data-mk-sil='${esc(JSON.stringify({ device_id: r.device_id, hour: r.hour, model: r.model, sid: r.sid }))}'>Sil</button></td>
-            </tr>`).join("")}</tbody>
+            </tr>`;
+            }).join("")}</tbody>
           </table>
         </div>` : `<p class="muted" style="margin:0">Henüz manuel eklenmiş kullanım kaydı yok.</p>`}
       </section>`, { authed: true });
@@ -8119,6 +8742,7 @@ async function pageSettings(bolum = "genel") {
       catch (er) { durumYaz(dr, er.message, true); btn.disabled = false; }
     };
     $("#btn-claude-sifirla").onclick = async (e) => {
+      if (!(await onayIste({ baslik: "Claude elle düzeltmesi kaldırılsın mı?", aciklama: "Elle girilen haftalık ve 5 saatlik yüzde silinir; cihazlardan gelen okumalar esas alınır.", onayMetin: "Düzeltmeyi kaldır" }))) return;
       e.target.disabled = true;
       try { await api("/api/yonetim/claude-yuzde", { method: "POST", body: JSON.stringify({ pct: null, h_pct: null }) }); pageSettings("limit"); }
       catch (er) { durumYaz($("#cl-durum"), er.message, true); e.target.disabled = false; }
@@ -8130,6 +8754,7 @@ async function pageSettings(bolum = "genel") {
     };
     const tbKaldir = $("#btn-taban-kaldir");
     if (tbKaldir) tbKaldir.onclick = async (e) => {
+      if (!(await onayIste({ baslik: "Okuma tabanı kaldırılsın mı?", aciklama: "Bu haftanın başından itibaren gelen tüm limit okumaları yeniden değerlendirilir.", onayMetin: "Tabanı kaldır", tehlike: false }))) return;
       e.target.disabled = true;
       try { await api("/api/yonetim/limit-taban", { method: "POST", body: JSON.stringify({ t: 0 }) }); pageSettings("limit"); }
       catch (er) { durumYaz($("#taban-durum"), er.message, true); e.target.disabled = false; }
@@ -8144,6 +8769,7 @@ async function pageSettings(bolum = "genel") {
     };
     const fbSilBtn = $("#btn-fb-sil");
     if (fbSilBtn) fbSilBtn.onclick = async (e) => {
+      if (!(await onayIste({ baslik: "Fable elle yüzdesi silinsin mi?", aciklama: "Elle girilen Fable yüzdesi kaldırılır.", onayMetin: "Sil" }))) return;
       e.target.disabled = true;
       try { await api("/api/yonetim/fable-yuzde", { method: "POST", body: JSON.stringify({ pct: null }) }); pageSettings("limit"); }
       catch (er) { durumYaz($("#fb-ayar-durum"), er.message, true); e.target.disabled = false; }
@@ -8154,17 +8780,23 @@ async function pageSettings(bolum = "genel") {
       f.onsubmit = async (e) => {
         e.preventDefault();
         const btn = $("button[type=submit]", f);
-        const pct = Number(String(f.pct.value).replace(",", "."));
+        const pctHam = String(f.pct ? f.pct.value : "").trim().replace(",", ".");
+        const cpctHam = String(f.cpct ? f.cpct.value : "").trim().replace(",", ".");
+        if (pctHam === "" && cpctHam === "") { durumYaz(dr, "En az bir yüzde alanı doldurulmalı.", true); return; }
+        const govde = { saglayici: sId, eskiSil: f.eskiSil.checked };
+        if (pctHam !== "") govde.pct = Number(pctHam);
+        if (cpctHam !== "") govde.cpct = Number(cpctHam);
         btn.disabled = true; durumYaz(dr, "Kaydediliyor…");
-        try { await api("/api/yonetim/saglayici-yuzde", { method: "POST", body: JSON.stringify({ saglayici: sId, pct, eskiSil: f.eskiSil.checked }) }); pageSettings("limit"); }
+        try { await api("/api/yonetim/saglayici-yuzde", { method: "POST", body: JSON.stringify(govde) }); pageSettings("limit"); }
         catch (er) { durumYaz(dr, er.message, true); btn.disabled = false; }
       };
     });
     document.querySelectorAll("[data-sgl-ayar-sifirla]").forEach((b) => {
       b.onclick = async () => {
         const sId = b.dataset.sglAyarSifirla, dr = $(`[data-sgl-ayar-durum="${sId}"]`);
+        if (!(await onayIste({ baslik: `${saglayiciBilgi(sId).ad} elle yüzdesi sıfırlansın mı?`, aciklama: "Elle girilen haftalık limit yüzdesi kaldırılır.", onayMetin: "Sıfırla" }))) return;
         b.disabled = true;
-        try { await api("/api/yonetim/saglayici-yuzde", { method: "POST", body: JSON.stringify({ saglayici: sId, pct: null }) }); pageSettings("limit"); }
+        try { await api("/api/yonetim/saglayici-yuzde", { method: "POST", body: JSON.stringify(sId === "gemini" ? { saglayici: "gemini", pct: null, cpct: null } : { saglayici: sId, pct: null }) }); pageSettings("limit"); }
         catch (er) { durumYaz(dr, er.message, true); b.disabled = false; }
       };
     });
@@ -8233,8 +8865,39 @@ async function pageSettings(bolum = "genel") {
     document.querySelectorAll("[data-kilit-kaldir]").forEach((b) => {
       b.onclick = async () => {
         const sId = b.dataset.kilitKaldir, dr = $(`[data-kilit-durum="${sId}"]`);
+        if (!(await onayIste({ baslik: `${saglayiciBilgi(sId).ad} ortak hesap kilidi sıfırlansın mı?`, aciklama: "Mevcut e-posta kilidi kaldırılır; sonraki ilk geçerli oturumda yeniden kilitlenir.", onayMetin: "Kilidi sıfırla" }))) return;
         b.disabled = true;
         try { await api("/api/yonetim/hesap-kilit-sifirla", { method: "POST", body: JSON.stringify({ saglayici: sId }) }); pageSettings("limit"); }
+        catch (er) { durumYaz(dr, er.message, true); b.disabled = false; }
+      };
+    });
+
+    document.querySelectorAll("[data-kullanim-taban-form]").forEach((f) => {
+      const sId = f.dataset.kullanimTabanForm, dr = $(`[data-kt-durum="${sId}"]`);
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = $("button[type=submit]", f);
+        const sn = yerelTarihSaatCoz($(`#kt-t-${sId}`).value, AKTIF_TZ);
+        if (!Number.isFinite(sn) || sn < 1600000000) { durumYaz(dr, "Geçerli bir tarih ve saat seçin.", true); return; }
+        btn.disabled = true; durumYaz(dr, "Uygulanıyor…");
+        try { await api("/api/yonetim/kullanim-taban", { method: "POST", body: JSON.stringify({ saglayici: sId, t: sn }) }); sonSaglayiciOzeti = null; pageSettings("limit"); }
+        catch (er) { durumYaz(dr, er.message, true); btn.disabled = false; }
+      };
+    });
+    document.querySelectorAll("[data-kt-simdi]").forEach((b) => {
+      b.onclick = async () => {
+        const sId = b.dataset.ktSimdi, dr = $(`[data-kt-durum="${sId}"]`);
+        b.disabled = true; durumYaz(dr, "Kaydediliyor…");
+        try { await api("/api/yonetim/kullanim-taban", { method: "POST", body: JSON.stringify({ saglayici: sId, t: Math.floor(Date.now() / 1000) }) }); sonSaglayiciOzeti = null; pageSettings("limit"); }
+        catch (er) { durumYaz(dr, er.message, true); b.disabled = false; }
+      };
+    });
+    document.querySelectorAll("[data-kt-sil]").forEach((b) => {
+      b.onclick = async () => {
+        const sId = b.dataset.ktSil, dr = $(`[data-kt-durum="${sId}"]`);
+        if (!(await onayIste({ baslik: `${saglayiciBilgi(sId).ad} dönem başlangıç kesimi kaldırılsın mı?`, aciklama: "Hafta başlangıcından itibaren tüm saatlik kayıtlar yeniden değerlendirilir.", onayMetin: "Kesimi kaldır", tehlike: false }))) return;
+        b.disabled = true;
+        try { await api("/api/yonetim/kullanim-taban", { method: "POST", body: JSON.stringify({ saglayici: sId, t: 0 }) }); sonSaglayiciOzeti = null; pageSettings("limit"); }
         catch (er) { durumYaz(dr, er.message, true); b.disabled = false; }
       };
     });
@@ -8250,9 +8913,9 @@ async function pageSettings(bolum = "genel") {
       fMk.onsubmit = async (e) => {
         e.preventDefault();
         const dr = $("#mk-durum"), btn = e.submitter || $("button[type=submit]", fMk);
-        const ms = new Date($("#mk-saat").value).getTime();
-        if (!Number.isFinite(ms)) { durumYaz(dr, "Geçerli bir tarih ve saat seçin.", true); return; }
-        const hour = Math.floor(ms / 3600000) * 3600;
+        const sn = yerelTarihSaatCoz($("#mk-saat").value, AKTIF_TZ);
+        if (!Number.isFinite(sn)) { durumYaz(dr, "Geçerli bir tarih ve saat seçin.", true); return; }
+        const hour = Math.floor(sn / 3600) * 3600;
         const mod = $("#mk-mod-usd").checked ? "usd" : "token";
         const payload = {
           device_id: $("#mk-cihaz").value,
@@ -8277,6 +8940,7 @@ async function pageSettings(bolum = "genel") {
     }
     document.querySelectorAll("[data-mk-sil]").forEach((b) => {
       b.onclick = async () => {
+        if (!(await onayIste({ baslik: "Manuel kullanım kaydı silinsin mi?", aciklama: "Seçili manuel harcama kaydı kalıcı olarak kaldırılır.", onayMetin: "Kaydı sil" }))) return;
         b.disabled = true;
         try { await api("/api/yonetim/manuel-kullanim-sil", { method: "POST", body: b.dataset.mkSil }); sonSaglayiciOzeti = null; pageSettings("limit"); }
         catch (er) { durumYaz($("#mk-durum"), er.message, true); b.disabled = false; }
@@ -8570,7 +9234,10 @@ async function pageSettings(bolum = "genel") {
       <div class="disa-aktar-grid">
         <div class="disa-kart">
           <div><b>Bu Hafta · CSV</b><p>Excel, Google E-Tablolar ve Numbers ile doğrudan açılan UTF-8 saatlik kullanım tablosu.</p></div>
-          <a class="btn btn-plain btn-sm" href="/api/yonetim/disa-aktar?bicim=csv&amp;kapsam=hafta${haftaParam}" download>CSV indir (Bu hafta)</a>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">
+            <a class="btn btn-plain btn-sm" href="/api/yonetim/disa-aktar?bicim=csv&amp;kapsam=hafta&amp;saglayici=${encodeURIComponent(aktifSaglayici())}${haftaParam}" download>CSV (${esc(saglayiciBilgi(aktifSaglayici()).ad)})</a>
+            <a class="btn btn-plain btn-sm" href="/api/yonetim/disa-aktar?bicim=csv&amp;kapsam=hafta&amp;saglayici=tumu${haftaParam}" download>CSV (Tüm ofisler)</a>
+          </div>
         </div>
         <div class="disa-kart">
           <div><b>Tüm Zamanlar · CSV</b><p>Veritabanındaki tüm saatlik kullanım geçmişi (en fazla 50.000 satır).</p></div>
@@ -8578,7 +9245,10 @@ async function pageSettings(bolum = "genel") {
         </div>
         <div class="disa-kart">
           <div><b>Bu Hafta · JSON</b><p>Sistem ayarları, üye listesi, bilgisayarlar ve seçili haftanın saatlik verileri.</p></div>
-          <a class="btn btn-plain btn-sm" href="/api/yonetim/disa-aktar?bicim=json&amp;kapsam=hafta${haftaParam}" download>JSON indir (Bu hafta)</a>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">
+            <a class="btn btn-plain btn-sm" href="/api/yonetim/disa-aktar?bicim=json&amp;kapsam=hafta&amp;saglayici=${encodeURIComponent(aktifSaglayici())}${haftaParam}" download>JSON (${esc(saglayiciBilgi(aktifSaglayici()).ad)})</a>
+            <a class="btn btn-plain btn-sm" href="/api/yonetim/disa-aktar?bicim=json&amp;kapsam=hafta&amp;saglayici=tumu${haftaParam}" download>JSON (Tüm ofisler)</a>
+          </div>
         </div>
         <div class="disa-kart">
           <div><b>Tüm Zamanlar · JSON</b><p>Ayarlar, üyeler, cihaz meta verileri ve tüm kullanım geçmişini içeren tam arşiv.</p></div>
@@ -8636,9 +9306,11 @@ async function pageSettings(bolum = "genel") {
   });
   document.querySelectorAll("[data-fiyat-sil]").forEach((b) => {
     b.onclick = async () => {
+      const m = b.dataset.fiyatSil;
+      if (!(await onayIste({ baslik: `${m} özel fiyatı kaldırılsın mı?`, aciklama: "Bu model için tanımlanan özel birim fiyat silinir ve resmî katalog fiyatına dönülür.", onayMetin: "Özel fiyatı kaldır" }))) return;
       b.disabled = true;
       const yeni = { ...ozelFiyatlar };
-      delete yeni[b.dataset.fiyatSil];
+      delete yeni[m];
       try { await api("/api/yonetim/ayarlar", { method: "POST", body: JSON.stringify({ ozelFiyatlar: yeni }) }); sonSaglayiciOzeti = null; pageSettings("fiyatlar"); }
       catch (er) { durumYaz($("#of-fiyat-durum"), er.message, true); b.disabled = false; }
     };

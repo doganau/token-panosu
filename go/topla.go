@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -61,9 +62,18 @@ type kayit struct {
 type dosyaKaydi struct {
 	Boyut    int64
 	Mtime    int64 // nanosaniye
+	Goruldu  int64 // bu sürümün okunduğu an (unix sn)
+	Sid      string
 	Ofset    int64 // buraya kadar okundu (tam satır sınırı)
 	Bas      uint64
 	Kuyruk   uint64
+	Kayitlar []kayit
+}
+
+type korunanDosya struct {
+	Sid      string
+	Mtime    int64
+	Goruldu  int64
 	Kayitlar []kayit
 }
 
@@ -78,52 +88,76 @@ type devirKaydi struct {
 
 const devirBudamaSn = 60 * 86400
 
-// Biçim numarası artırılmadı: gob eksik alanı (Devir) boş bırakır, eski önbellek olduğu gibi yüklenir.
+// Biçim numarası artırılmadı: gob eksik alanları (Devir, Korunan) boş bırakır, eski önbellek olduğu gibi yüklenir.
 type onbellek struct {
 	Bicim    int
 	Modeller []string
 	Dosyalar map[string]*dosyaKaydi
 	Devir    map[string]devirKaydi
+	Korunan  []korunanDosya
 }
 
-func onbellekYukle() *onbellek {
+func onbellekYukleDurumlu() (*onbellek, bool) {
 	o := &onbellek{Bicim: onbellekBicimi, Dosyalar: map[string]*dosyaKaydi{}, Devir: map[string]devirKaydi{}}
 	f, err := os.Open(onbellekYolu())
 	if err != nil {
-		return o
+		return o, true
 	}
 	defer f.Close()
 	var y onbellek
 	if gob.NewDecoder(bufio.NewReader(f)).Decode(&y) != nil || y.Bicim != onbellekBicimi || y.Dosyalar == nil {
-		return o
+		return o, true
 	}
 	for _, d := range y.Dosyalar {
+		if d == nil {
+			continue
+		}
 		for _, k := range d.Kayitlar {
 			if int(k.Model) >= len(y.Modeller) {
-				return o // tutarsız önbellek: baştan kur
+				return o, true // tutarsız önbellek: baştan kur
+			}
+		}
+	}
+	for _, kd := range y.Korunan {
+		for _, k := range kd.Kayitlar {
+			if int(k.Model) >= len(y.Modeller) {
+				return o, true
 			}
 		}
 	}
 	if y.Devir == nil {
 		y.Devir = map[string]devirKaydi{}
 	}
-	return &y
+	return &y, false
+}
+
+func onbellekYukle() *onbellek {
+	o, _ := onbellekYukleDurumlu()
+	return o
 }
 
 func onbellekKaydet(o *onbellek) {
 	// Kullanılmayan model adlarını at, indeksleri yeniden numarala
 	yeni, eslem := []string{}, map[uint16]uint16{}
-	for _, d := range o.Dosyalar {
-		for i := range d.Kayitlar {
-			m := d.Kayitlar[i].Model
+	yenidenIndeksle := func(kayitlar []kayit) {
+		for i := range kayitlar {
+			m := kayitlar[i].Model
 			n, ok := eslem[m]
 			if !ok {
 				n = uint16(len(yeni))
 				eslem[m] = n
 				yeni = append(yeni, o.Modeller[m])
 			}
-			d.Kayitlar[i].Model = n
+			kayitlar[i].Model = n
 		}
+	}
+	for _, d := range o.Dosyalar {
+		if d != nil {
+			yenidenIndeksle(d.Kayitlar)
+		}
+	}
+	for i := range o.Korunan {
+		yenidenIndeksle(o.Korunan[i].Kayitlar)
 	}
 	o.Modeller = yeni
 	var buf bytes.Buffer
@@ -135,8 +169,76 @@ func onbellekKaydet(o *onbellek) {
 
 // ---------- kaynak klasörleri ve kontroller ----------
 
-var apiOrtam = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+var apiAnahtarOrtam = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
 	"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
+
+func claudeCoworkProjeKaynaklari() []string {
+	aktifOrg := strings.ToLower(strings.TrimSpace(claudeAktifOrgUUIDOku()))
+	var sonuclar []string
+	gorulen := map[string]bool{}
+	ekleProje := func(y string) {
+		if !klasorMu(y) || !yerelYolMu(y) {
+			return
+		}
+		g := gercekYol(y)
+		if gorulen[g] {
+			return
+		}
+		gorulen[g] = true
+		sonuclar = append(sonuclar, y)
+	}
+	for _, md := range claudeMasaustuDizinleri() {
+		kok := filepath.Join(md, "local-agent-mode-sessions")
+		if !klasorMu(kok) {
+			continue
+		}
+		accGirdiler, err := os.ReadDir(kok)
+		if err != nil {
+			continue
+		}
+		for _, ag := range accGirdiler {
+			if !ag.IsDir() || !claudeUuidMi(ag.Name()) {
+				continue
+			}
+			accYol := filepath.Join(kok, ag.Name())
+			orgGirdiler, errO := os.ReadDir(accYol)
+			if errO != nil {
+				continue
+			}
+			for _, og := range orgGirdiler {
+				if !og.IsDir() || !claudeUuidMi(og.Name()) {
+					continue
+				}
+				if aktifOrg != "" && !strings.EqualFold(og.Name(), aktifOrg) {
+					continue
+				}
+				orgYol := filepath.Join(accYol, og.Name())
+				altGirdiler, errA := os.ReadDir(orgYol)
+				if errA != nil {
+					continue
+				}
+				for _, dg := range altGirdiler {
+					if !dg.IsDir() {
+						continue
+					}
+					ad := dg.Name()
+					if strings.HasPrefix(ad, "local_") {
+						ekleProje(filepath.Join(orgYol, ad, ".claude", "projects"))
+					} else if ad == "agent" {
+						if agentAlt, errAA := os.ReadDir(filepath.Join(orgYol, ad)); errAA == nil {
+							for _, x := range agentAlt {
+								if x.IsDir() {
+									ekleProje(filepath.Join(orgYol, ad, x.Name(), ".claude", "projects"))
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return sonuclar
+}
 
 func kaynaklar() []string {
 	ev := evDizini()
@@ -156,9 +258,26 @@ func kaynaklar() []string {
 	}
 	ekle(filepath.Join(ev, ".claude", "projects"))
 	ekle(filepath.Join(ev, ".config", "claude", "projects"))
-	if cfg := os.Getenv("CLAUDE_CONFIG_DIR"); cfg != "" {
-		ekle(filepath.Join(genislet(cfg), "projects"))
-		bulgu("config_dir_claude", "d", "CLAUDE_CONFIG_DIR ayarlı: kayıtlar farklı bir klasörde (o da sayılıyor)")
+	if !testModu && runtime.GOOS == "windows" {
+		if ap := strings.TrimSpace(os.Getenv("APPDATA")); ap != "" {
+			pr := filepath.Join(ap, "claude", "projects")
+			if klasorMu(pr) {
+				ekle(pr)
+			}
+		}
+		if la := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); la != "" {
+			pr := filepath.Join(la, "claude", "projects")
+			if klasorMu(pr) {
+				ekle(pr)
+			}
+		}
+	}
+	if cfg := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); cfg != "" {
+		cfgGen := genislet(cfg)
+		ekle(filepath.Join(cfgGen, "projects"))
+		if !yolEsitMi(cfgGen, filepath.Join(ev, ".claude")) && !yolEsitMi(cfgGen, filepath.Join(ev, ".config", "claude")) {
+			bulgu("config_dir_claude", "d", "CLAUDE_CONFIG_DIR ayarlı: kayıtlar farklı bir klasörde (o da sayılıyor)")
+		}
 	}
 	if yerelYolMu(ev) {
 		for _, desen := range []string{".claude*", ".config/claude*", ".local/share/claude*"} {
@@ -174,6 +293,16 @@ func kaynaklar() []string {
 			}
 		}
 	}
+	for _, we := range wslEvDizinleri() {
+		for _, pr := range []string{filepath.Join(we, ".claude", "projects"), filepath.Join(we, ".config", "claude", "projects")} {
+			if klasorMu(pr) {
+				ekle(pr)
+			}
+		}
+	}
+	for _, cp := range claudeCoworkProjeKaynaklari() {
+		ekle(cp)
+	}
 	return liste
 }
 
@@ -182,8 +311,11 @@ func apiAyari(ad string, deger any) bool {
 		return false
 	}
 	if ad == "ANTHROPIC_BASE_URL" {
-		s := strings.ToLower(strings.TrimRight(fmt.Sprint(deger), "/"))
-		return !strings.HasPrefix(s, "https://api.anthropic.com")
+		s := strings.ToLower(strings.TrimRight(strings.TrimSpace(fmt.Sprint(deger)), "/"))
+		return s != "" && !strings.HasPrefix(s, "https://api.anthropic.com")
+	}
+	if s, ok := deger.(string); ok {
+		return strings.TrimSpace(s) != ""
 	}
 	return true
 }
@@ -218,9 +350,12 @@ func ortamKontrol(klasorler []string) {
 			break
 		}
 	}
-	for _, ad := range apiOrtam {
+	if v := os.Getenv("ANTHROPIC_BASE_URL"); apiAyari("ANTHROPIC_BASE_URL", v) {
+		bulgu("api_ortam_claude", "s", "ANTHROPIC_BASE_URL ayarlı: kullanım farklı bir API adresine yönlendirilmiş olabilir")
+	}
+	for _, ad := range apiAnahtarOrtam {
 		if v := os.Getenv(ad); apiAyari(ad, v) {
-			bulgu("api_ortam_claude", "s", ad+" ayarlı: kullanım abonelik limitinden düşmeyebilir")
+			bulgu("api_key_claude", "d", ad+" tanımlı: Claude Code abonelik yerine API anahtarı kullanıyor olabilir")
 			break
 		}
 	}
@@ -250,12 +385,15 @@ func ortamKontrol(klasorler []string) {
 			continue
 		}
 		if dolu(a["apiKeyHelper"]) {
-			bulgu("api_ortam_claude", "s", "apiKeyHelper ayarlı: kullanım abonelik limitinden düşmeyebilir")
+			bulgu("api_key_claude", "d", "apiKeyHelper ayarlı: Claude Code abonelik yerine API anahtarı kullanıyor olabilir")
 		}
 		if env, ok := a["env"].(map[string]any); ok {
-			for _, ad := range apiOrtam {
+			if apiAyari("ANTHROPIC_BASE_URL", env["ANTHROPIC_BASE_URL"]) {
+				bulgu("api_ortam_claude", "s", "ANTHROPIC_BASE_URL ayarlı: kullanım farklı bir API adresine yönlendirilmiş olabilir")
+			}
+			for _, ad := range apiAnahtarOrtam {
 				if apiAyari(ad, env[ad]) {
-					bulgu("api_ortam_claude", "s", ad+" ayarlı: kullanım abonelik limitinden düşmeyebilir")
+					bulgu("api_key_claude", "d", ad+" tanımlı: Claude Code abonelik yerine API anahtarı kullanıyor olabilir")
 					break
 				}
 			}
@@ -436,7 +574,7 @@ func (r *okuyucu) satir(b []byte) (kayit, bool) {
 	k.Model = r.model(model)
 	k.Anahtar = anahtarOzeti(o.Message.ID, o.RequestID)
 	k.In, k.Out, k.W5, k.W1, k.Cr = int64(u.Input), int64(u.Output), w5, w1, int64(u.CacheRead)
-	k.Buyuk = k.Out > 200_000 || k.In+k.Cr+toplamYazma > 2_000_000
+	k.Buyuk = k.Out > 500_000 || k.In+k.Cr+toplamYazma > 10_000_000
 	return k, true
 }
 
@@ -465,29 +603,47 @@ func (r *okuyucu) dosya(yol string, st fs.FileInfo, eski *dosyaKaydi) (*dosyaKay
 		return nil, false
 	}
 	br := bufio.NewReaderSize(f, 256*1024)
+	const enUzunJsonlSatiri = 32 << 20
 	poz := basla
 	for {
 		b, err := br.ReadSlice('\n')
-		if err == bufio.ErrBufferFull { // çok uzun satır: tamamını topla
+		satirUzunluk := int64(len(b))
+		asim := false
+		if err == bufio.ErrBufferFull { // çok uzun satır: bellek sınırını aşmadan topla
 			uzun := append([]byte(nil), b...)
 			for err == bufio.ErrBufferFull {
 				b, err = br.ReadSlice('\n')
-				uzun = append(uzun, b...)
+				satirUzunluk += int64(len(b))
+				if !asim {
+					if len(uzun)+len(b) > enUzunJsonlSatiri {
+						asim = true
+						uzun = nil
+					} else {
+						uzun = append(uzun, b...)
+					}
+				}
 			}
 			b = uzun
+		}
+		if asim {
+			poz += satirUzunluk
+			if err != nil {
+				break
+			}
+			continue
 		}
 		if len(b) > 0 && b[len(b)-1] == '\n' {
 			if k, ok := r.satir(b); ok {
 				d.Kayitlar = append(d.Kayitlar, k)
 			}
-			poz += int64(len(b))
+			poz += satirUzunluk
 		} else if len(b) > 0 {
 			// Sonunda satır sonu olmayan parça: tam bir JSON ise işle, değilse (yazılıyor) sonraya bırak
 			if json.Valid(bytes.TrimSpace(b)) {
 				if k, ok := r.satir(b); ok {
 					d.Kayitlar = append(d.Kayitlar, k)
 				}
-				poz += int64(len(b))
+				poz += satirUzunluk
 			}
 		}
 		if err != nil {
@@ -536,7 +692,32 @@ func (u sidBirlesim) birlestir(a, b string) {
 	u[rb] = ra
 }
 
+func eskiDosyaSidCoz(yol string, eskiD *dosyaKaydi, klasorler []string) string {
+	if eskiD != nil && eskiD.Sid != "" {
+		return eskiD.Sid
+	}
+	ayrac := string(filepath.Separator)
+	for _, kok := range klasorler {
+		temizKok := filepath.Clean(kok)
+		if strings.HasPrefix(filepath.Clean(yol), temizKok+ayrac) {
+			return oturumSid(yol, temizKok)
+		}
+	}
+	egik := filepath.ToSlash(yol)
+	if idx := strings.LastIndex(egik, "/projects/"); idx >= 0 {
+		return oturumSid(egik, egik[:idx+len("/projects")])
+	}
+	return oturumSid(yol, filepath.Dir(filepath.Dir(yol)))
+}
+
 func topla(simdi int64) sonuc {
+	if !etkinPaketteVar('c') {
+		s := sonuc{satirlar: []Satir{}, dilimler: []Dilim{}, bulgular: []Bulgu{}}
+		if b := dosyaIzniBulgusu(); b != nil {
+			s.bulgular = append(s.bulgular, *b)
+		}
+		return s
+	}
 	bas := time.Now()
 	bulgular = nil
 	sinir := (simdi/3600)*3600 - (saatPenceresi-1)*3600
@@ -545,7 +726,9 @@ func topla(simdi int64) sonuc {
 	klasorler := kaynaklar()
 	ortamKontrol(klasorler)
 
-	onb := onbellekYukle()
+	sonGonderim := sonBasari()
+	onb, onbYeni := onbellekYukleDurumlu()
+	onbellekYenilendi := onbYeni && sonGonderim > 0
 	r.modeller = &onb.Modeller
 	r.modelNo = map[string]uint16{}
 	for i, m := range onb.Modeller {
@@ -553,14 +736,16 @@ func topla(simdi int64) sonuc {
 	}
 
 	type dosyaIsi struct {
-		d   *dosyaKaydi
-		sid string
-		mt  float64
+		d         *dosyaKaydi
+		sid       string
+		mt        float64
+		korunanMi bool
 	}
 	var isler []dosyaIsi
 	yeni := map[string]*dosyaKaydi{}
 	okunan := 0
 	kuculen := false
+	geriAlinan := false
 	for _, kok := range klasorler {
 		if !yerelYolMu(kok) {
 			continue
@@ -598,13 +783,11 @@ func topla(simdi int64) sonuc {
 			if err != nil || !st.Mode().IsRegular() {
 				return nil
 			}
-			mt := float64(st.ModTime().UnixNano()) / 1e9
-			if mt < float64(sinir) {
-				return nil
-			}
 			if _, var_ := yeni[yol]; var_ {
 				return nil
 			}
+			mtNano := st.ModTime().UnixNano()
+			mt := float64(mtNano) / 1e9
 			eskiKayit := onb.Dosyalar[yol]
 			var eskiTok int64
 			if eskiKayit != nil {
@@ -614,13 +797,24 @@ func topla(simdi int64) sonuc {
 					}
 				}
 			}
+			if mt < float64(sinir) {
+				if eskiKayit == nil || eskiTok == 0 {
+					return nil
+				}
+				if mtNano < eskiKayit.Mtime-60*1e9 {
+					geriAlinan = true
+				}
+			}
 			d, okundu := r.dosya(yol, st, eskiKayit)
 			if d == nil {
 				return nil
 			}
 			if okundu {
+				d.Goruldu = simdi
 				okunan++
 			}
+			sid := oturumSid(yol, kok)
+			d.Sid = sid
 			// Pencere dışına düşen kayıtları buda
 			var yeniTok int64
 			kalan := d.Kayitlar[:0]
@@ -631,21 +825,110 @@ func topla(simdi int64) sonuc {
 				}
 			}
 			d.Kayitlar = kalan
-			if eskiTok-yeniTok >= 1000 {
+			if eskiTok-yeniTok >= 25_000 {
 				kuculen = true
 			}
 			yeni[yol] = d
-			isler = append(isler, dosyaIsi{d: d, sid: oturumSid(yol, kok), mt: mt})
+			isler = append(isler, dosyaIsi{d: d, sid: sid, mt: mt})
 			return nil
 		})
 	}
 	eskiDosyalar := onb.Dosyalar
 	onb.Dosyalar = yeni
 
+	canliAnahtar := map[uint64]bool{}
+	for _, is := range isler {
+		for _, k := range is.d.Kayitlar {
+			if k.Anahtar != 0 {
+				canliAnahtar[k.Anahtar] = true
+			}
+		}
+	}
+
+	var yeniKorunan []korunanDosya
+	if sonGonderim > 0 {
+		for _, kd := range onb.Korunan {
+			if kd.Sid == "" || dosyaGonderildiMi(kd.Goruldu, kd.Mtime, sonGonderim) {
+				continue
+			}
+			var kalanK []kayit
+			for _, k := range kd.Kayitlar {
+				if k.T >= sinir {
+					kalanK = append(kalanK, k)
+				}
+			}
+			if len(kalanK) > 0 {
+				guncelKd := korunanDosya{Sid: kd.Sid, Mtime: kd.Mtime, Goruldu: simdi, Kayitlar: kalanK}
+				yeniKorunan = append(yeniKorunan, guncelKd)
+				isler = append(isler, dosyaIsi{
+					d:         &dosyaKaydi{Mtime: kd.Mtime, Goruldu: simdi, Sid: kd.Sid, Kayitlar: kalanK},
+					sid:       kd.Sid,
+					mt:        float64(kd.Mtime) / 1e9,
+					korunanMi: true,
+				})
+			}
+		}
+	}
+
+	yediGunOnce := simdi - 7*86400
+	silinenAsil := map[uint64]int64{}
+	var silinenAnahtarsiz int64
+	for yol, eskiD := range eskiDosyalar {
+		if _, var_ := yeni[yol]; var_ || eskiD == nil || !yerelYolMu(yol) {
+			continue
+		}
+		if _, err := os.Stat(yol); !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		// Sunucuya zaten gönderilmiş bir oturumun yerelde silinmesi kota gizlemez (usage_h tüm sid satırlarını korur).
+		if dosyaGonderildiMi(eskiD.Goruldu, eskiD.Mtime, sonGonderim) {
+			continue
+		}
+		var kurtarilan []kayit
+		for _, k := range eskiD.Kayitlar {
+			if k.T >= sinir {
+				kurtarilan = append(kurtarilan, k)
+			}
+			if k.T >= yediGunOnce && (sonGonderim <= 0 || k.T > sonGonderim) {
+				tok := k.In + k.Out + k.W5 + k.W1 + k.Cr
+				if k.Anahtar != 0 {
+					if canliAnahtar[k.Anahtar] {
+						continue
+					}
+					if tok > silinenAsil[k.Anahtar] {
+						silinenAsil[k.Anahtar] = tok
+					}
+				} else {
+					silinenAnahtarsiz += tok
+				}
+			}
+		}
+		if sonGonderim > 0 && len(kurtarilan) > 0 {
+			sid := eskiDosyaSidCoz(yol, eskiD, klasorler)
+			yeniKorunan = append(yeniKorunan, korunanDosya{Sid: sid, Mtime: eskiD.Mtime, Goruldu: simdi, Kayitlar: kurtarilan})
+			isler = append(isler, dosyaIsi{
+				d:         &dosyaKaydi{Mtime: eskiD.Mtime, Goruldu: simdi, Sid: sid, Kayitlar: kurtarilan},
+				sid:       sid,
+				mt:        float64(eskiD.Mtime) / 1e9,
+				korunanMi: true,
+			})
+		}
+	}
+	onb.Korunan = yeniKorunan
+	silinenTok := silinenAnahtarsiz
+	for _, tok := range silinenAsil {
+		silinenTok += tok
+	}
+
 	// Aynı mesaj (message.id + requestId) birden çok dosyada olabilir: devam ettirilen ya da çatallanan
 	// oturumlar ve alt ajanlar geçmişi kopyalar, kopyalarda kullanım sıfır ya da eksik olabilir.
-	// Her mesaj bir kez sayılır: kullanımı en büyük olan kopya (eşitlikte en eski dosya) asıl kabul edilir.
-	sort.SliceStable(isler, func(i, j int) bool { return isler[i].mt < isler[j].mt })
+	// Her mesaj bir kez sayılır: kullanımı en büyük olan kopya (eşitlikte canlı ve en eski dosya) asıl kabul edilir.
+	sort.SliceStable(isler, func(i, j int) bool {
+		if isler[i].mt != isler[j].mt {
+			return isler[i].mt < isler[j].mt
+		}
+		return !isler[i].korunanMi && isler[j].korunanMi
+	})
 	type konum struct {
 		dosya, sira int
 		toplam      int64
@@ -672,38 +955,55 @@ func topla(simdi int64) sonuc {
 			if k.Anahtar == 0 {
 				continue
 			}
-			if ilk, var_ := ilkSid[k.Anahtar]; var_ {
-				if ilk != is.sid {
-					birlesim.birlestir(ilk, is.sid)
+			if !is.korunanMi {
+				if ilk, var_ := ilkSid[k.Anahtar]; var_ {
+					if ilk != is.sid {
+						birlesim.birlestir(ilk, is.sid)
+					}
+				} else {
+					ilkSid[k.Anahtar] = is.sid
 				}
-			} else {
-				ilkSid[k.Anahtar] = is.sid
 			}
 			t := k.In + k.Out + k.W5 + k.W1 + k.Cr
-			if e, var_ := asil[k.Anahtar]; !var_ || t > e.toplam {
+			if e, var_ := asil[k.Anahtar]; !var_ || t > e.toplam || (t == e.toplam && isler[e.dosya].korunanMi && !is.korunanMi) {
 				asil[k.Anahtar] = konum{di, ki, t}
 			}
 		}
 	}
 
-	sidler := make([]sidMt, len(isler))
-	for i, is := range isler {
-		sidler[i] = sidMt{is.sid, is.mt}
+	var canliSidler []sidMt
+	for _, is := range isler {
+		if !is.korunanMi {
+			canliSidler = append(canliSidler, sidMt{is.sid, is.mt})
+		}
 	}
-	kokOf := kokleriSec(birlesim, onb.Devir, sidler, simdi)
+	kokOf := kokleriSec(birlesim, onb.Devir, canliSidler, simdi)
+	for _, is := range isler {
+		if is.korunanMi && kokOf[is.sid] == "" {
+			if e, var_ := onb.Devir[is.sid]; var_ && e.Kok != "" {
+				kokOf[is.sid] = e.Kok
+			} else {
+				kokOf[is.sid] = is.sid
+			}
+		}
+	}
 
 	saatlik := map[grupAnahtari]*sayac{}
 	besDk := map[grupAnahtari]*sayac{}
 	esikler := esikleriOku()
-	var gelecek, editli, buyuk int
+	var gelecekSupheli, gelecekDikkat, editli, buyuk int
 	for di, is := range isler {
 		for ki := range is.d.Kayitlar {
 			k := &is.d.Kayitlar[ki]
-			if k.T > simdi+300 {
-				gelecek++
-			}
-			if float64(k.T) > is.mt+3600 {
-				editli++
+			if !is.korunanMi {
+				if k.T > simdi+3600 {
+					gelecekSupheli++
+				} else if k.T > simdi+300 {
+					gelecekDikkat++
+				}
+				if float64(k.T) > is.mt+3600 {
+					editli++
+				}
 			}
 			if k.T > simdi+3600 {
 				continue
@@ -713,7 +1013,7 @@ func topla(simdi int64) sonuc {
 					continue
 				}
 			}
-			if k.Buyuk {
+			if !is.korunanMi && k.Buyuk {
 				buyuk++
 			}
 			model := onb.Modeller[k.Model]
@@ -750,38 +1050,21 @@ func topla(simdi int64) sonuc {
 			}
 		}
 	}
-	var silinenTok int64
-	yediGunOnce := simdi - 7*86400
-	for yol, eskiD := range eskiDosyalar {
-		if _, var_ := yeni[yol]; var_ || eskiD == nil || !yerelYolMu(yol) {
-			continue
-		}
-		if _, err := os.Stat(yol); !errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		for _, k := range eskiD.Kayitlar {
-			if k.T < yediGunOnce {
-				continue
-			}
-			if k.Anahtar != 0 {
-				if _, var_ := asil[k.Anahtar]; var_ {
-					continue
-				}
-			}
-			silinenTok += k.In + k.Out + k.W5 + k.W1 + k.Cr
-		}
-	}
 	if kuculen {
 		bulgu("kuculen_claude", "s", "Claude oturum kayıt dosyasındaki geçmiş token kayıtları azaltılmış ya da kırpılmış")
 	}
 	if silinenTok >= 25_000 {
-		bulgu("silinen_claude", "s", fmt.Sprintf("Son 7 güne ait silinmiş Claude oturum dosyalarında %d bin token tespit edildi", silinenTok/1000))
+		bulgu("silinen_claude", "s", fmt.Sprintf("Son 7 güne ait henüz gönderilmeden silinmiş Claude oturumlarında %d bin token tespit edildi", silinenTok/1000))
 	}
-	if gelecek > 0 {
-		bulgu("gelecek_claude", "s", fmt.Sprintf("%d kayıt gelecek tarihli: bilgisayar saati ya da kayıt dosyası oynanmış olabilir", gelecek))
+	if gelecekSupheli > 0 {
+		bulgu("gelecek_claude", "s", fmt.Sprintf("%d kayıt 1 saatten fazla gelecek tarihli: bilgisayar saati ya da kayıt dosyası oynanmış olabilir", gelecekSupheli))
+	} else if gelecekDikkat > 0 {
+		bulgu("gelecek_claude", "d", fmt.Sprintf("%d kayıt birkaç dakika ileri tarihli (sistem saati farkı olabilir)", gelecekDikkat))
 	}
-	if editli > 0 {
-		bulgu("editli_claude", "s", fmt.Sprintf("%d kaydın tarihi dosyanın değişme zamanından sonra: dosya sonradan düzenlenmiş olabilir", editli))
+	if geriAlinan {
+		bulgu("editli_claude", "s", "Claude oturum dosyasının değişim zamanı geri alınmış: kullanım gizleniyor olabilir")
+	} else if editli > 0 {
+		bulgu("editli_claude", "d", fmt.Sprintf("%d kaydın tarihi dosyanın değişme zamanından sonra", editli))
 	}
 	if buyuk > 0 {
 		bulgu("buyuk_claude", "s", fmt.Sprintf("%d kayıtta imkânsız derecede büyük token değeri var", buyuk))
@@ -789,7 +1072,14 @@ func topla(simdi int64) sonuc {
 
 	onbellekKaydet(onb)
 
-	s := sonuc{satirlar: []Satir{}, dilimler: []Dilim{}, bulgular: bulgular, okunan: okunan, devir: devirCifti(kokOf)}
+	s := sonuc{
+		satirlar:     []Satir{},
+		dilimler:     []Dilim{},
+		bulgular:     bulgular,
+		okunan:       okunan,
+		onbellekYeni: onbellekYenilendi,
+		devir:        devirCifti(liveDevirHarita(kokOf, canliSidler)),
+	}
 	if s.bulgular == nil {
 		s.bulgular = []Bulgu{}
 	}
@@ -907,6 +1197,16 @@ func kokleriSec(u sidBirlesim, devir map[string]devirKaydi, isler []sidMt, simdi
 
 // devirCifti: gönderilecek devir eşlemesi; yalnızca kökü kendisinden farklı sid'ler, en çok devirSinir çift (sıralı, kararlı)
 const devirSinir = 200
+
+func liveDevirHarita(kokOf map[string]string, canli []sidMt) map[string]string {
+	m := make(map[string]string, len(canli))
+	for _, sm := range canli {
+		if k, ok := kokOf[sm.sid]; ok {
+			m[sm.sid] = k
+		}
+	}
+	return m
+}
 
 func devirCifti(sidKok map[string]string) map[string]string {
 	anahtarlar := make([]string, 0, len(sidKok))

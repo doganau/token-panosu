@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -436,5 +437,360 @@ func TestCodexArsivReasoningVeGeminiJSONL(t *testing.T) {
 	}
 	if arsivSonrasiMesaj != 2 {
 		t.Fatalf("arşivlenen Codex oturumu sayılmaya devam etmeliydi, gelen=%d", arsivSonrasiMesaj)
+	}
+
+	// Zaten sunucuya gönderilmiş (son_gonderim >= tarama zamanı) Codex ve Gemini oturumları silinirse
+	// sahte silinen_chatgpt / silinen_gemini uyarısı ÜRETİLMEMELİ
+	buyukCodexYol := filepath.Join(aktifDir, "rollout-senkron-sil.jsonl")
+	buyukCodex := `{"timestamp":"` + t1 + `","type":"session_meta","payload":{"id":"codex-senkron-sil","creator_account_id":"acct-1"}}` + "\n" +
+		`{"timestamp":"` + t1 + `","type":"turn_context","payload":{"model":"gpt-5.2-codex"}}` + "\n" +
+		`{"timestamp":"` + t1 + `","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":40000,"cached_input_tokens":0,"output_tokens":10000,"total_tokens":50000}}}}` + "\n"
+	_ = os.WriteFile(buyukCodexYol, []byte(buyukCodex), 0o600)
+	_ = os.Chtimes(buyukCodexYol, simdi, simdi)
+	_ = toplaDiger(simdi.Unix() + 10)
+	_ = os.WriteFile(sonYolu(), []byte(strconv.FormatInt(simdi.Unix()+10, 10)), 0o600)
+	_ = os.Remove(buyukCodexYol)
+
+	ucuncu := toplaDiger(simdi.Unix() + 20)
+	for _, b := range ucuncu.bulgular {
+		if b.K == "silinen_chatgpt" {
+			t.Fatalf("sunucuya gönderilmiş Codex oturumu silinince silinen_chatgpt olmamalı: %+v", ucuncu.bulgular)
+		}
+	}
+}
+
+func TestAktifHesapGecisiClaudeChatgptGemini(t *testing.T) {
+	ev := t.TempDir()
+	t.Setenv("HOME", ev)
+	t.Setenv("USERPROFILE", ev)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("GEMINI_CLI_HOME", "")
+	dizin = t.TempDir()
+
+	simdi := time.Now().Unix()
+	eskiOrg := "aaaa1111-1111-4111-8111-111111111111"
+	yeniOrg := "bbbb2222-2222-4222-8222-222222222222"
+	yeniAcc := "cccc3333-3333-4333-8333-333333333333"
+
+	// 1. Claude (Hakan Windows senaryosu):
+	// ~/.claude.json içinde eski hesap (ekip-hesabi@ornek.com) ve eski profileFetchedAt var,
+	// üstelik dosya mtime'ı bugün dokunulmuş (numStartups/projects güncellenmesi gibi).
+	eskiClaudeJSON := fmt.Sprintf(
+		`{"numStartups":42,"oauthAccount":{"organizationUuid":%q,"accountUuid":"dddd4444-4444-4444-8444-444444444444","emailAddress":"ekip-hesabi@ornek.com","profileFetchedAt":%d}}`,
+		eskiOrg, (simdi-14*86400)*1000,
+	)
+	claudeJsonYol := filepath.Join(ev, ".claude.json")
+	if err := os.WriteFile(claudeJsonYol, []byte(eskiClaudeJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	simdiAn := time.Unix(simdi, 0)
+	_ = os.Chtimes(claudeJsonYol, simdiAn, simdiAn)
+
+	// Aynı anda ~/.claude/cache/model-catalog/<yeniOrg>-0123456789ab-cc.json aktif OAuth belirteciyle yeni hesabı yazmış:
+	mcDir := filepath.Join(ev, ".claude", "cache", "model-catalog")
+	if err := os.MkdirAll(mcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mcYol := filepath.Join(mcDir, yeniOrg+"-0123456789ab-cc.json")
+	mcIcerik := fmt.Sprintf(`{"version":1,"fetchedAt":%d}`, (simdi-60)*1000)
+	if err := os.WriteFile(mcYol, []byte(mcIcerik), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(mcYol, time.Unix(simdi-60, 0), time.Unix(simdi-60, 0))
+
+	h1, ep1 := claudeHesapBilgisiOku()
+	if h1 != hesapOzeti("claude", yeniOrg) {
+		t.Fatalf("model-catalog aktif hesabı seçmeliydi: got=%q want=%q", h1, hesapOzeti("claude", yeniOrg))
+	}
+	if ep1 != "" {
+		t.Fatalf("eski hesaba ait e-posta yeni org özetine kesinlikle sızmamalı: got=%q", ep1)
+	}
+
+	// 2. Windows Store MSIX Claude Desktop yolu + local-agent-mode-sessions yeni e-posta + eski hesaba ait bayat kota filtresi:
+	msixClaude := filepath.Join(ev, "AppData", "Local", "Packages", "Claude_pzs8sxrjxfjjc", "LocalCache", "Roaming", "Claude")
+	coworkDir := filepath.Join(msixClaude, "local-agent-mode-sessions", yeniAcc, yeniOrg)
+	if err := os.MkdirAll(coworkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	localYol := filepath.Join(coworkDir, "local_11111111-2222-3333-4444-555555555555.json")
+	localJSON := fmt.Sprintf(`{"createdAt":%d,"lastActivityAt":%d,"emailAddress":"x7k2m9q4ab@privaterelay.appleid.com"}`, (simdi-120)*1000, (simdi-30)*1000)
+	if err := os.WriteFile(localYol, []byte(localJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h2, ep2 := claudeHesapBilgisiOku()
+	if h2 != hesapOzeti("claude", yeniOrg) || ep2 != "x7k2m9q4ab@privaterelay.appleid.com" {
+		t.Fatalf("MSIX cowork aktif hesap ve e-posta eşleşmeliydi: got=(%q,%q)", h2, ep2)
+	}
+
+	// Eski org'a ait plan-usage-history.json varsa yeni aktif org'un kotasını kirletmemeli:
+	puhYol := filepath.Join(msixClaude, "plan-usage-history.json")
+	eskiPuh := fmt.Sprintf(`{"version":1,"samples":[{"t":%d,"org":%q,"u":{"sd":92}}]}`, (simdi-300)*1000, eskiOrg)
+	_ = os.WriteFile(puhYol, []byte(eskiPuh), 0o600)
+	if _, limVar := limitMasaustuOku(simdi); limVar {
+		t.Fatalf("eski org'a ait plan-usage-history yeni hesaba taşınmamalı")
+	}
+	// Yeni org ile güncellendiğinde MSIX yolundan kota okunmalı:
+	yeniPuh := fmt.Sprintf(`{"version":1,"samples":[{"t":%d,"org":%q,"u":{"sd":14}}]}`, (simdi-10)*1000, yeniOrg)
+	_ = os.WriteFile(puhYol, []byte(yeniPuh), 0o600)
+	if lim, limVar := limitMasaustuOku(simdi); !limVar || string(lim.R["seven_day.used_percentage"]) != "14" {
+		t.Fatalf("MSIX plan-usage-history okunmalıydı: var=%v lim=%+v", limVar, lim)
+	}
+
+	// 3. ChatGPT/Codex: eski .jsonl oturumu varken kullanıcı `codex login` ile auth.json yenilerse yeni hesap seçilmeli:
+	codexSessDir := filepath.Join(ev, ".codex", "sessions", "2026", "11", "17")
+	_ = os.MkdirAll(codexSessDir, 0o755)
+	eskiCodexYol := filepath.Join(codexSessDir, "rollout-eski-hesap.jsonl")
+	zamanISO := time.Unix(simdi-1200, 0).UTC().Format("2006-01-02T15:04:05.000Z")
+	_ = os.WriteFile(eskiCodexYol, []byte(
+		fmt.Sprintf(`{"timestamp":%q,"type":"session_meta","payload":{"id":"c-eski","creator_account_id":"eski-codex-acct"}}`+"\n", zamanISO),
+	), 0o600)
+	_ = os.Chtimes(eskiCodexYol, time.Unix(simdi-1200, 0), time.Unix(simdi-1200, 0))
+
+	idGovde := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"yeni.codex@ekip.com"}`))
+	authYol := filepath.Join(ev, ".codex", "auth.json")
+	_ = os.WriteFile(authYol, []byte(fmt.Sprintf(`{"tokens":{"account_id":"yeni-codex-acct","id_token":"eyJhbGciOiJSUzI1NiJ9.%s.imza"}}`, idGovde)), 0o600)
+	_ = os.Chtimes(authYol, time.Unix(simdi-5, 0), time.Unix(simdi-5, 0))
+
+	topDig := toplaDiger(simdi)
+	if topDig.hesaplar["chatgpt"] != hesapOzeti("chatgpt", "yeni-codex-acct") || topDig.epostalar["chatgpt"] != "yeni.codex@ekip.com" {
+		t.Fatalf("yeni codex auth.json eski oturumun önüne geçmeliydi: hesap=%v eposta=%v", topDig.hesaplar, topDig.epostalar)
+	}
+
+	// 4. Claude statusLine (limit_durum.json) + plan-usage-history.json birleşimi ve süresi dolmuş pencere koruması:
+	// a) Süresi dolmuş (resets_at <= simdi) pencerede bayat yüzde atılmalı, yalnız sıfırlama fazı korunmalı
+	bayatHam := map[string]json.Number{
+		"seven_day.used_percentage": "91",
+		"seven_day.resets_at":       json.Number(strconv.FormatInt(simdi-3600, 10)),
+		"five_hour.used_percentage": "80",
+		"five_hour.resets_at":       json.Number(strconv.FormatInt(simdi-60, 10)),
+	}
+	bayatTemiz := limitDurumTemizle(bayatHam, simdi)
+	if _, var_ := bayatTemiz["seven_day.used_percentage"]; var_ {
+		t.Fatalf("süresi dolmuş seven_day.used_percentage atılmalıydı: %v", bayatTemiz)
+	}
+	if _, var_ := bayatTemiz["five_hour.used_percentage"]; var_ {
+		t.Fatalf("süresi dolmuş five_hour.used_percentage atılmalıydı: %v", bayatTemiz)
+	}
+	if got := limitResetSnOku(bayatTemiz, "seven_day.resets_at"); got != simdi-3600+haftaSn {
+		t.Fatalf("sonraki haftalık sıfırlama fazı korunmalıydı: got=%d want=%d", got, simdi-3600+haftaSn)
+	}
+
+	// b) Aktif yeniOrg için statusLine kesin resets_at yazdığında, plan-usage-history.json'da hiç düşüş olmasa bile
+	//    hem claudeHaftalikSifirlamaOku hem limitBirlesik kesin seven_day.resets_at döndürmeli
+	yeniReset := simdi + 5*86400
+	tazeStatus := limitDurumTemizle(map[string]json.Number{
+		"seven_day.used_percentage": "12",
+		"seven_day.resets_at":       json.Number(strconv.FormatInt(yeniReset, 10)),
+		"five_hour.used_percentage": "25",
+		"five_hour.resets_at":       json.Number(strconv.FormatInt(simdi+3*3600, 10)),
+	}, simdi)
+	limitDurumYaz(simdi-30, yeniOrg, tazeStatus)
+	if r, ok := claudeHaftalikSifirlamaOku(simdi); !ok || r != yeniReset {
+		t.Fatalf("statusLine haftalık sıfırlaması doğrudan alınmalıydı: ok=%v r=%d want=%d", ok, r, yeniReset)
+	}
+	birlesikLim, birlesikOk := limitBirlesik(simdi)
+	if !birlesikOk || string(birlesikLim.R["seven_day.used_percentage"]) != "14" || string(birlesikLim.R["seven_day.resets_at"]) != strconv.FormatInt(yeniReset, 10) || string(birlesikLim.R["five_hour.used_percentage"]) != "25" {
+		t.Fatalf("limitBirlesik masaüstü yüzdesini statusLine resets_at ve five_hour ile zenginleştirmeliydi: ok=%v lim=%+v", birlesikOk, birlesikLim)
+	}
+}
+
+func TestV46ClaudeAppOncelikWslCoworkVeOnarim(t *testing.T) {
+	eskiDizin := dizin
+	eskiTestModu := testModu
+	defer func() {
+		dizin = eskiDizin
+		testModu = eskiTestModu
+	}()
+
+	ev := t.TempDir()
+	dizin = t.TempDir()
+	testModu = true
+
+	nativeClaude := filepath.Join(dizin, "cl_cfg")
+	nativeProj := filepath.Join(nativeClaude, "projects", "proj-native")
+	if err := os.MkdirAll(nativeProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", ev)
+	t.Setenv("USERPROFILE", ev)
+	t.Setenv("CLAUDE_CONFIG_DIR", nativeClaude)
+	t.Setenv("APPDATA", "")
+	t.Setenv("LOCALAPPDATA", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	wslEv := t.TempDir()
+	t.Setenv("TOKEN_PANOSU_WSL_TEST_EV", wslEv)
+
+	simdi := time.Now().Unix()
+	anISO := time.Unix(simdi-120, 0).UTC().Format("2006-01-02T15:04:05.000Z")
+	accUUID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	orgUUID := "11111111-2222-3333-4444-555555555555"
+
+	// 1. WSL yolu tespiti (Windows'ta UNC yolları) ve WSL Claude oturum/hesap toplama + ayarlar dokunmama
+	if runtime.GOOS == "windows" && (!wslYoluMu(`\\wsl.localhost\Ubuntu\home\hakan\.claude`) || !wslYoluMu(`//wsl$/Debian/home/hakan`)) {
+		t.Fatalf("WSL UNC yolları tanınmalıydı")
+	}
+	if wslYoluMu(ev) {
+		t.Fatalf("normal yerel yol WSL sanılmamalı: %s", ev)
+	}
+	wslClaude := filepath.Join(wslEv, ".claude")
+	wslProj := filepath.Join(wslClaude, "projects", "wsl-proj")
+	if err := os.MkdirAll(wslProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(wslEv, ".claude.json"), []byte(fmt.Sprintf(`{"oauthAccount":{"organizationUuid":%q,"accountUuid":%q,"emailAddress":"hakan@ortak.com"}}`, orgUUID, accUUID)), 0o600)
+	_ = os.WriteFile(filepath.Join(wslClaude, "settings.json"), []byte(`{"theme":"dark"}`), 0o600)
+	wslSatir := fmt.Sprintf(`{"type":"assistant","timestamp":%q,"sessionId":"wsl-ses-1","message":{"model":"claude-sonnet-4-6","id":"msg-wsl-1","usage":{"input_tokens":150,"output_tokens":50,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}`+"\n", anISO)
+	_ = os.WriteFile(filepath.Join(wslProj, "wsl-ses-1.jsonl"), []byte(wslSatir), 0o600)
+
+	// 2. Cowork local-agent-mode-sessions toplama + settings.json korunması
+	coworkClaude := filepath.Join(dizin, "Claude", "local-agent-mode-sessions", accUUID, orgUUID, "local_session_1", ".claude")
+	coworkProj := filepath.Join(coworkClaude, "projects", "cowork-proj")
+	if err := os.MkdirAll(coworkProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(coworkClaude, "settings.json"), []byte(`{"model":"sonnet"}`), 0o600)
+	coworkSatir := fmt.Sprintf(`{"type":"assistant","timestamp":%q,"sessionId":"cw-ses-1","message":{"model":"claude-sonnet-4-6","id":"msg-cw-1","usage":{"input_tokens":200,"output_tokens":80,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}`+"\n", anISO)
+	_ = os.WriteFile(filepath.Join(coworkProj, "cw-ses-1.jsonl"), []byte(coworkSatir), 0o600)
+
+	// 3. Eski ters eğik çizgili statusLine & UserPromptSubmit komutlarının onarımı; Cowork ayarlarının değişmemesi
+	bozukAyar := `{"statusLine":{"type":"command","command":"\"C:\\Users\\hakan\\.token-panosu\\token-panosu.exe\" durum-satiri"},"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"\"C:\\Users\\hakan\\.token-panosu\\token-panosu.exe\" uyari","timeout":10}]}]}}`
+	_ = os.WriteFile(filepath.Join(nativeClaude, "settings.json"), []byte(bozukAyar), 0o600)
+	durumSatiriKur()
+	uyariKur()
+	exeAbs, err := filepath.Abs(ikiliYolu())
+	if err != nil {
+		t.Fatal(err)
+	}
+	onarilanBytes, err := os.ReadFile(filepath.Join(nativeClaude, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onarilan map[string]json.RawMessage
+	if err := json.Unmarshal(onarilanBytes, &onarilan); err != nil {
+		t.Fatal(err)
+	}
+	var slObj struct {
+		Command string `json:"command"`
+	}
+	_ = json.Unmarshal(onarilan["statusLine"], &slObj)
+	beklenenSl := komutTirnakla(exeAbs) + " " + durumAnahtar
+	if slObj.Command != beklenenSl {
+		t.Fatalf("statusLine komutu onarılmadı: got=%q want=%q", slObj.Command, beklenenSl)
+	}
+	var hooksObj map[string][]struct {
+		Hooks []struct {
+			Command string `json:"command"`
+		} `json:"hooks"`
+	}
+	_ = json.Unmarshal(onarilan["hooks"], &hooksObj)
+	beklenenUy := komutTirnakla(exeAbs) + " " + uyariAnahtar
+	if len(hooksObj[uyariOlay]) == 0 || len(hooksObj[uyariOlay][0].Hooks) == 0 || hooksObj[uyariOlay][0].Hooks[0].Command != beklenenUy {
+		t.Fatalf("UserPromptSubmit kancası onarılmadı: %+v want=%q", hooksObj, beklenenUy)
+	}
+	cwAyarSonra, _ := os.ReadFile(filepath.Join(coworkClaude, "settings.json"))
+	if string(cwAyarSonra) != `{"model":"sonnet"}` {
+		t.Fatalf("Cowork settings.json dosyasına dokunulmamalıydı: %s", string(cwAyarSonra))
+	}
+	wslAyarSonra, _ := os.ReadFile(filepath.Join(wslClaude, "settings.json"))
+	if string(wslAyarSonra) != `{"theme":"dark"}` {
+		t.Fatalf("WSL settings.json dosyasına dokunulmamalıydı: %s", string(wslAyarSonra))
+	}
+
+	// topla() hem WSL hem Cowork kullanımını + WSL hesabını görmeli
+	hesapOzet, eposta := claudeHesapBilgisiOku()
+	if eposta != "hakan@ortak.com" || hesapOzet != hesapOzeti("claude", orgUUID) {
+		t.Fatalf("WSL .claude.json hesabı okunmalıydı: ozet=%q eposta=%q", hesapOzet, eposta)
+	}
+	topSonuc := topla(simdi)
+	var topInput, topOutput int64
+	for _, r := range topSonuc.satirlar {
+		topInput += r.Input
+		topOutput += r.Output
+	}
+	if topInput != 350 || topOutput != 130 {
+		t.Fatalf("WSL + Cowork toplamları beklenenden farklı: in=%d out=%d", topInput, topOutput)
+	}
+
+	// 4. Boşta kalan CLI sekmesinin transkript koruması
+	eskiTr := filepath.Join(t.TempDir(), "eski.jsonl")
+	_ = os.WriteFile(eskiTr, []byte("{}\n"), 0o600)
+	eskiMt := time.Unix(simdi-3600, 0)
+	_ = os.Chtimes(eskiTr, eskiMt, eskiMt)
+	if durumTranskriptTazeMi([]byte(fmt.Sprintf(`{"transcript_path":%q}`, eskiTr)), simdi) {
+		t.Fatalf("1 saatlik eski transkript taze sayılmamalı")
+	}
+	tazeTr := filepath.Join(t.TempDir(), "taze.jsonl")
+	_ = os.WriteFile(tazeTr, []byte("{}\n"), 0o600)
+	tazeMt := time.Unix(simdi-15, 0)
+	_ = os.Chtimes(tazeTr, tazeMt, tazeMt)
+	if !durumTranskriptTazeMi([]byte(fmt.Sprintf(`{"transcript_path":%q}`, tazeTr)), simdi) {
+		t.Fatalf("15 sn'lik transkript taze sayılmalı")
+	}
+
+	cliResetW := simdi + 5*86400
+	cliReset5 := simdi + 7200
+	limitDurumYazGirdi(simdi-20, orgUUID, map[string]json.Number{
+		"seven_day.used_percentage": json.Number("44"),
+		"seven_day.resets_at":       json.Number(strconv.FormatInt(cliResetW, 10)),
+		"five_hour.used_percentage": json.Number("20"),
+		"five_hour.resets_at":       json.Number(strconv.FormatInt(cliReset5, 10)),
+	}, true)
+	limitDurumYazGirdi(simdi-5, orgUUID, map[string]json.Number{
+		"seven_day.used_percentage": json.Number("12"),
+		"seven_day.resets_at":       json.Number(strconv.FormatInt(cliResetW, 10)),
+	}, false)
+	if dl, ok := limitDurumKayitOku(); !ok || dl.T != simdi-20 || string(dl.R["seven_day.used_percentage"]) != "44" {
+		t.Fatalf("boştaki CLI sekmesi mevcut limit_durum kaydının üzerine yazmamalıydı: ok=%v dl=%+v", ok, dl)
+	}
+
+	// 5. Claude Desktop App (kaynak_app=1) önceliği ve >2s eskiyse CLI (kaynak_app=0) yedek dönüşü
+	appYol := filepath.Join(dizin, "plan-usage-history.json")
+	appTaze := fmt.Sprintf(`{"version":2,"samples":[{"t":%d,"org":%q,"u":{"fh":18,"sd":35}}]}`, (simdi-120)*1000, orgUUID)
+	_ = os.WriteFile(appYol, []byte(appTaze), 0o600)
+	lim, ok := limitBirlesik(simdi)
+	if !ok || string(lim.R["kaynak_app"]) != "1" || string(lim.R["seven_day.used_percentage"]) != "35" || string(lim.R["five_hour.used_percentage"]) != "18" || string(lim.R["seven_day.resets_at"]) != strconv.FormatInt(cliResetW, 10) {
+		t.Fatalf("App CLI'dan 2 saatten yeni olduğu için App öncelikli olmalıydı: ok=%v lim=%+v", ok, lim)
+	}
+	if !sonLimitDegistiMi(lim) {
+		t.Fatalf("ilk limit gönderimi değişmiş sayılmalı")
+	}
+	sonLimitKaydet(limitOzetHesapla(lim))
+	if sonLimitDegistiMi(lim) {
+		t.Fatalf("aynı limit özeti tekrar gönderilmemeli")
+	}
+	limFarkliKaynak := limitDosyasi{T: lim.T, R: map[string]json.Number{
+		"kaynak_app":                json.Number("0"),
+		"seven_day.used_percentage": json.Number("35"),
+		"seven_day.resets_at":       json.Number(strconv.FormatInt(cliResetW, 10)),
+	}}
+	if !sonLimitDegistiMi(limFarkliKaynak) {
+		t.Fatalf("aynı zaman damgasında kaynak/içerik değişince yeniden gönderilebilmeli")
+	}
+
+	appEski := fmt.Sprintf(`{"version":2,"samples":[{"t":%d,"org":%q,"u":{"fh":18,"sd":35}}]}`, (simdi-9000)*1000, orgUUID)
+	_ = os.WriteFile(appYol, []byte(appEski), 0o600)
+	limYedek, okYedek := limitBirlesik(simdi)
+	if !okYedek || string(limYedek.R["kaynak_app"]) != "0" || string(limYedek.R["seven_day.used_percentage"]) != "44" || string(limYedek.R["five_hour.used_percentage"]) != "20" {
+		t.Fatalf("App 2 saatten eskiyse CLI yedeğine dönmeliydi: ok=%v lim=%+v", okYedek, limYedek)
+	}
+
+	// 6. Tek seferlik modda Claude UserPromptSubmit kancası tekrar tetiklenmemeli
+	_ = os.Remove(bildirimTestYolu())
+	_ = os.Remove(asimYolu())
+	tekDurum := &asimDurumu{
+		Ad:  "Tuğba",
+		Mod: "tek",
+		Saglayicilar: map[string]saglayiciAsim{
+			"claude": {W: []float64{60, 50}, Wk: simdi},
+		},
+	}
+	asimIsle(tekDurum, time.Now().Unix(), map[string]int64{"claude": 100})
+	_ = os.Remove(uyariSonYolu())
+	uyariKomutu()
+	bTek, _ := os.ReadFile(bildirimTestYolu())
+	if strings.Count(strings.TrimSpace(string(bTek)), "\n")+1 != 1 {
+		t.Fatalf("tek modda yalnızca 1 bildirim bekleniyordu: %q", string(bTek))
 	}
 }

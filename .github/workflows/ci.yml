@@ -16,7 +16,7 @@ jobs:
       - name: Go ortamını kur
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version: "1.23"
           cache: false
 
       - name: Node.js ortamını kur
@@ -31,6 +31,7 @@ jobs:
       - name: Betik sözdizimi kontrolleri
         run: |
           bash -n araclar/kolay-kurulum.sh
+          bash -n araclar/oto-guncelle.sh
           sh -n araclar/derle.sh
           sh -n istemci/kur.sh
           python3 -m py_compile araclar/imzala.py
