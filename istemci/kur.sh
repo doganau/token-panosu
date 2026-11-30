@@ -40,6 +40,25 @@ for arg in "$@"; do
   esac
 done
 ADRES="${ADRES%/}"
+case "$ADRES" in
+  https://*)
+    curl_tls="--proto =https --tlsv1.2"
+    ;;
+  http://localhost|http://localhost:*|http://127.0.0.1|http://127.0.0.1:*)
+    curl_tls=""
+    ;;
+  *)
+    echo "Sunucu adresi https:// ile başlamalı: $ADRES" >&2
+    exit 1
+    ;;
+esac
+
+if [ -n "$kod_deger" ]; then
+  if ! printf '%s' "$kod_deger" | grep -Eq '^[A-Za-z0-9-]{4,32}$'; then
+    echo "Geçersiz eşleşme kodu biçimi." >&2
+    exit 1
+  fi
+fi
 
 case "$(uname -s)" in
   Darwin) sistem=darwin ;;
@@ -58,7 +77,8 @@ chmod 700 "$dizin"
 
 paket=""
 if [ -n "$kod_deger" ]; then
-  paket_ham="$(curl -fsSL --max-time 5 "$ADRES/api/kurulum-paket?kod=$kod_deger" 2>/dev/null || true)"
+  # shellcheck disable=SC2086
+  paket_ham="$(curl -fsSL --globoff --max-time 5 $curl_tls "$ADRES/api/kurulum-paket?kod=$kod_deger" 2>/dev/null || true)"
   if [ -n "$paket_ham" ]; then
     paket="$(printf '%s' "$paket_ham" | tr '\r\n' '  ' | sed -n 's/.*"paket"[[:space:]]*:[[:space:]]*"\([cgm]*\)".*/\1/p' | head -n 1)"
   fi
@@ -72,32 +92,36 @@ case "$paket" in
   *) ad="$temel_ad" ;;
 esac
 
-gecici="$dizin/.indiriliyor.$$"
+gecici="$(mktemp "$dizin/.indiriliyor.XXXXXX" 2>/dev/null || echo "$dizin/.indiriliyor.$$")"
 trap 'rm -f "$gecici"' EXIT INT TERM
 
 echo "İndiriliyor: $ad"
 if [ "$ad" != "$temel_ad" ]; then
-  http_kod="$(curl -sSL -w '%{http_code}' "$ADRES/indir/$ad" -o "$gecici" || echo "000")"
+  # shellcheck disable=SC2086
+  http_kod="$(curl -sSL --globoff --max-time 60 $curl_tls -w '%{http_code}' "$ADRES/indir/$ad" -o "$gecici" || echo "000")"
   if [ "$http_kod" = "404" ]; then
     rm -f "$gecici"
     ad="$temel_ad"
     echo "İndiriliyor: $ad"
-    curl -fsSL "$ADRES/indir/$ad" -o "$gecici"
+    # shellcheck disable=SC2086
+    curl -fsSL --globoff --max-time 60 $curl_tls "$ADRES/indir/$ad" -o "$gecici"
   elif [ "$http_kod" != "200" ]; then
     echo "İndirme başarısız oldu (HTTP $http_kod)." >&2
     exit 1
   fi
 else
-  curl -fsSL "$ADRES/indir/$ad" -o "$gecici"
+  # shellcheck disable=SC2086
+  curl -fsSL --globoff --max-time 60 $curl_tls "$ADRES/indir/$ad" -o "$gecici"
 fi
 
-beklenen="$(curl -fsSL "$ADRES/indir/$ad.sha256.txt" | tr -d ' \r\n')"
+# shellcheck disable=SC2086
+beklenen="$(curl -fsSL --globoff --max-time 15 $curl_tls "$ADRES/indir/$ad.sha256.txt" | tr -d ' \r\n' | tr '[:upper:]' '[:lower:]')"
 if command -v shasum >/dev/null 2>&1; then
-  bulunan="$(shasum -a 256 "$gecici" | cut -d' ' -f1)"
+  bulunan="$(shasum -a 256 "$gecici" | cut -d' ' -f1 | tr '[:upper:]' '[:lower:]')"
 else
-  bulunan="$(sha256sum "$gecici" | cut -d' ' -f1)"
+  bulunan="$(sha256sum "$gecici" | cut -d' ' -f1 | tr '[:upper:]' '[:lower:]')"
 fi
-if [ -z "$beklenen" ] || [ "$beklenen" != "$bulunan" ]; then
+if ! printf '%s' "$beklenen" | grep -Eq '^[0-9a-f]{64}$' || [ "$beklenen" != "$bulunan" ]; then
   echo "İndirilen dosya doğrulanamadı, kurulum durduruldu." >&2
   exit 1
 fi

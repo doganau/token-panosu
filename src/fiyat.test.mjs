@@ -232,8 +232,18 @@ test("eslesenModelBul, fiyatBul ve esikler agy-*, openai-*, tarihli ad ve @uzun 
 
   const e = esikler(YERLESIK, "2026-11-15T00:00:00Z");
   assert.equal(e["claude-haiku-5-5"], 100000);
+  assert.equal(e["agy-claude-haiku-5-5"], 100000);
   assert.equal(e["gemini-3.1-pro"], 200000);
+  assert.equal(e["agy-gemini-3.1-pro"], 200000);
   assert.equal(e["gpt-6.1-sol"], 272000);
+
+  // Object.prototype anahtarları (constructor, toString, __proto__) çökme veya sahte prototype eşleşmesi üretmemeli
+  for (const tehlikeli of ["constructor", "toString", "valueOf", "__proto__", "agy-constructor", "openai-toString"]) {
+    const es = eslesenModelBul(liste, tehlikeli);
+    assert.notEqual(es.anahtar, tehlikeli, `${tehlikeli} prototype özelliğine eşleşmemeliydi`);
+    const f = fiyatBul(liste, tehlikeli);
+    assert.equal(Array.isArray(f) && f.length === 5 && f.every((x) => typeof x === "number" && x >= 0), true);
+  }
 });
 
 test("gemini3pModelMi Antigravity içindeki Claude ve GPT modellerini Gemini modellerinden kesin ayırır", () => {

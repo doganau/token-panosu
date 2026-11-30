@@ -201,3 +201,122 @@ func TestClaudeHaftaSifirlamaAraDusus(t *testing.T) {
 		t.Fatalf("uzun boşluklu haftalık sıfırlama bulunamadı: ok=%v r=%d", ok2, r2)
 	}
 }
+
+func TestClaudeSilinenSenkronAkisMtimeVeApiKontrol(t *testing.T) {
+	ev := t.TempDir()
+	t.Setenv("HOME", ev)
+	t.Setenv("USERPROFILE", ev)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	dizin = t.TempDir()
+
+	kok := filepath.Join(ev, ".claude", "projects", "hakan-proje")
+	_ = os.MkdirAll(kok, 0o755)
+	simdi := time.Now().Unix()
+	an := time.Unix(simdi, 0).Add(-20 * time.Minute)
+	tsStr := an.UTC().Format("2006-01-02T15:04:05.000Z")
+
+	// 1) Aynı (message.id, requestId) ile 4 akış (streaming) satırı: gerçek toplam 150.000 (ham toplam 400.000)
+	akisDosya := filepath.Join(kok, "oturum-senkron.jsonl")
+	akisIcerik := fmt.Sprintf(
+		`{"timestamp":%q,"requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":50000,"output_tokens":0}}}`+"\n"+
+			`{"timestamp":%q,"requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":50000,"output_tokens":30000}}}`+"\n"+
+			`{"timestamp":%q,"requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":50000,"output_tokens":70000}}}`+"\n"+
+			`{"timestamp":%q,"requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":50000,"output_tokens":100000}}}`+"\n",
+		tsStr, tsStr, tsStr, tsStr,
+	)
+	if err := os.WriteFile(akisDosya, []byte(akisIcerik), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(akisDosya, an, an)
+
+	bulguBul := func(liste []Bulgu, kod string) *Bulgu {
+		for i := range liste {
+			if liste[i].K == kod {
+				return &liste[i]
+			}
+		}
+		return nil
+	}
+
+	s1 := topla(simdi)
+	if len(s1.satirlar) != 1 || s1.satirlar[0].Input+s1.satirlar[0].Output != 150_000 {
+		t.Fatalf("akış tekilleştirmesi 150.000 olmalıydı: %+v", s1.satirlar)
+	}
+	// Sunucuya 200 OK ile gönderildiğini işaretle (son_gonderim = simdi)
+	if err := os.WriteFile(sonYolu(), []byte(fmt.Sprintf("%d", simdi)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Zaten gönderilmiş oturum yerelde silinirse silinen_claude ÜRETİLMEMELİ (Hakan senaryosu)
+	if err := os.Remove(akisDosya); err != nil {
+		t.Fatal(err)
+	}
+	s2 := topla(simdi + 300)
+	if b := bulguBul(s2.bulgular, "silinen_claude"); b != nil {
+		t.Fatalf("zaten sunucuya gönderilmiş oturum silinince silinen_claude üretilmemeli: %+v", *b)
+	}
+
+	// 2) Çevrimdışıyken (son_gonderim ilerlemeden) oluşturulan oturum gönderilmeden silinirse:
+	//    - silinen_claude tekilleştirilmiş gerçek tutarla (100 bin, 300 bin değil!) üretilmeli
+	//    - Korunan mekanizması gönderilmemiş 100.000 tokenı s.satirlar içinde kurtarmalı!
+	an2 := time.Unix(simdi+400, 0)
+	ts2 := an2.UTC().Format("2006-01-02T15:04:05.000Z")
+	cevrimdisiDosya := filepath.Join(kok, "oturum-cevrimdisi.jsonl")
+	cevrimdisiIcerik := fmt.Sprintf(
+		`{"timestamp":%q,"requestId":"req_2","message":{"id":"msg_2","model":"claude-sonnet-4-6","usage":{"input_tokens":40000,"output_tokens":0}}}`+"\n"+
+			`{"timestamp":%q,"requestId":"req_2","message":{"id":"msg_2","model":"claude-sonnet-4-6","usage":{"input_tokens":40000,"output_tokens":20000}}}`+"\n"+
+			`{"timestamp":%q,"requestId":"req_2","message":{"id":"msg_2","model":"claude-sonnet-4-6","usage":{"input_tokens":40000,"output_tokens":50000}}}`+"\n"+
+			`{"timestamp":%q,"requestId":"req_2","message":{"id":"msg_2","model":"claude-sonnet-4-6","usage":{"input_tokens":40000,"output_tokens":60000}}}`+"\n",
+		ts2, ts2, ts2, ts2,
+	)
+	_ = os.WriteFile(cevrimdisiDosya, []byte(cevrimdisiIcerik), 0o644)
+	_ = os.Chtimes(cevrimdisiDosya, an2, an2)
+	_ = topla(simdi + 450) // çevrimdışı tarama: son_gonderim hâlâ simdi!
+	_ = os.Remove(cevrimdisiDosya)
+
+	s3 := topla(simdi + 500)
+	bSil := bulguBul(s3.bulgular, "silinen_claude")
+	if bSil == nil || bSil.S != "s" || !strings.Contains(bSil.T, "100 bin token") {
+		t.Fatalf("gönderilmeden silinen oturum için '100 bin token' silinen_claude bekleniyordu, gelen: %+v", bSil)
+	}
+	if len(s3.satirlar) != 1 || s3.satirlar[0].Input+s3.satirlar[0].Output != 100_000 {
+		t.Fatalf("Korunan mekanizması gönderilmemiş 100.000 tokenı kurtarmalıydı: %+v", s3.satirlar)
+	}
+	// Başarılı gönderimden sonra Korunan budanmalı
+	_ = os.WriteFile(sonYolu(), []byte(fmt.Sprintf("%d", simdi+500)), 0o600)
+	s4 := topla(simdi + 800)
+	if len(s4.satirlar) != 0 {
+		t.Fatalf("başarılı gönderim sonrası Korunan budanmalıydı: %+v", s4.satirlar)
+	}
+
+	// 3) touch -d "10 days ago" ile mtime pencere dışına çekilirse tokenlar gizlenememeli ve editli_claude ("s") üretilmeli
+	mtimeDosya := filepath.Join(kok, "oturum-mtime.jsonl")
+	_ = os.WriteFile(mtimeDosya, []byte(akisIcerik), 0o644)
+	_ = os.Chtimes(mtimeDosya, an, an)
+	_ = topla(simdi + 900)
+	onGunOnce := an.Add(-10 * 24 * time.Hour)
+	_ = os.Chtimes(mtimeDosya, onGunOnce, onGunOnce)
+	s5 := topla(simdi + 950)
+	if len(s5.satirlar) != 1 || s5.satirlar[0].Input+s5.satirlar[0].Output != 150_000 {
+		t.Fatalf("mtime geri alınsa bile tokenlar gizlenememeli: %+v", s5.satirlar)
+	}
+	if bEd := bulguBul(s5.bulgular, "editli_claude"); bEd == nil || bEd.S != "s" {
+		t.Fatalf("mtime geri alma için şüpheli editli_claude ('s') bekleniyordu: %+v", s5.bulgular)
+	}
+
+	// 4) ANTHROPIC_API_KEY -> dikkat ("d", api_key_claude), sahte ANTHROPIC_BASE_URL -> şüpheli ("s", api_ortam_claude)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
+	s6 := topla(simdi + 960)
+	if bKey := bulguBul(s6.bulgular, "api_key_claude"); bKey == nil || bKey.S != "d" {
+		t.Fatalf("ANTHROPIC_API_KEY dikkat ('d') olmalıydı: %+v", s6.bulgular)
+	}
+	if bulguBul(s6.bulgular, "api_ortam_claude") != nil {
+		t.Fatalf("yalnızca ANTHROPIC_API_KEY varken api_ortam_claude olmamalı: %+v", s6.bulgular)
+	}
+	t.Setenv("ANTHROPIC_BASE_URL", "https://sahte-proxy.ornek.com")
+	s7 := topla(simdi + 970)
+	if bOrt := bulguBul(s7.bulgular, "api_ortam_claude"); bOrt == nil || bOrt.S != "s" {
+		t.Fatalf("sahte ANTHROPIC_BASE_URL şüpheli ('s') olmalıydı: %+v", s7.bulgular)
+	}
+}

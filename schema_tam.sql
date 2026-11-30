@@ -15,8 +15,10 @@ CREATE TABLE IF NOT EXISTS devices (
   bildirim_son INTEGER NOT NULL DEFAULT 0,
   hesaplar TEXT NOT NULL DEFAULT '{}',
   hesap_eposta TEXT NOT NULL DEFAULT '{}',
+  hesap_gecis TEXT NOT NULL DEFAULT '{}',
   izinli_saglayici TEXT NOT NULL DEFAULT '',
-  calisan_paket TEXT NOT NULL DEFAULT ''
+  calisan_paket TEXT NOT NULL DEFAULT '',
+  bildirim_mod TEXT NOT NULL DEFAULT 'kullandikca'
 );
 CREATE TABLE IF NOT EXISTS haric (
   device_id TEXT NOT NULL,
@@ -89,8 +91,11 @@ CREATE TABLE IF NOT EXISTS "usage_h" (
   updated_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (device_id, hour, model, sid)
 );
+CREATE INDEX IF NOT EXISTS devices_uye ON devices(uye_id);
 CREATE INDEX IF NOT EXISTS usage_5m_bucket ON usage_5m(bucket);
 CREATE INDEX IF NOT EXISTS usage_h_hour ON usage_h(hour);
+CREATE INDEX IF NOT EXISTS usage_h_model_hour ON usage_h(model, hour);
+CREATE INDEX IF NOT EXISTS usage_h_manuel ON usage_h(hour DESC) WHERE sid LIKE 'manuel:%';
 CREATE VIEW IF NOT EXISTS usage5_v AS
   SELECT u.* FROM usage_5m u
   WHERE NOT EXISTS (SELECT 1 FROM haric x WHERE x.device_id = u.device_id AND x.sid = u.sid);
@@ -162,6 +167,7 @@ CREATE TABLE IF NOT EXISTS kullanicilar (
   olusturuldu INTEGER NOT NULL,
   son_giris INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS kullanicilar_uye ON kullanicilar(uye_id);
 CREATE TABLE IF NOT EXISTS kullanici_ofis (
   kullanici_id TEXT NOT NULL,
   saglayici TEXT NOT NULL,

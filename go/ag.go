@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -28,9 +30,38 @@ import (
 // Kendi kurulumunuzda -ldflags "-X main.acikNHex=..." ile gömülür (araclar/derle.sh otomatik okur).
 var acikNHex = "devre-disi"
 
+func agTasima() *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
+	}
+}
+
+func yonlendirmeDenetle(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("çok fazla yönlendirme")
+	}
+	if len(via) > 0 {
+		ilk := via[0].URL
+		if ilk.Scheme == "https" && req.URL.Scheme != "https" {
+			return errors.New("güvensiz HTTP yönlendirmesi engellendi")
+		}
+		if !strings.EqualFold(ilk.Host, req.URL.Host) {
+			for k := range req.Header {
+				if strings.HasPrefix(strings.ToLower(k), "x-") {
+					req.Header.Del(k)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 var (
-	httpIstemci  = &http.Client{Timeout: 20 * time.Second}
-	indirIstemci = &http.Client{Timeout: 120 * time.Second}
+	httpIstemci  = &http.Client{Timeout: 20 * time.Second, Transport: agTasima(), CheckRedirect: yonlendirmeDenetle}
+	indirIstemci = &http.Client{Timeout: 120 * time.Second, Transport: agTasima(), CheckRedirect: yonlendirmeDenetle}
 )
 
 func kullaniciAjani() string { return fmt.Sprintf("token-panosu/%d (%s)", Surum, runtime.GOOS) }
@@ -89,7 +120,10 @@ func imzaMetniSha256(b []byte) string {
 }
 
 func imzaHMAC(gizliHex, cihaz, ts string, govde []byte) string {
-	anahtar, _ := hex.DecodeString(gizliHex)
+	anahtar, err := hex.DecodeString(strings.TrimSpace(gizliHex))
+	if err != nil || len(anahtar) != 32 {
+		return ""
+	}
 	m := hmac.New(sha256.New, anahtar)
 	fmt.Fprintf(m, "v1\n%s\n%s\n%s", cihaz, ts, imzaMetniSha256(govde))
 	return hex.EncodeToString(m.Sum(nil))
@@ -97,7 +131,7 @@ func imzaHMAC(gizliHex, cihaz, ts string, govde []byte) string {
 
 func imzaDogru(yuk []byte, imzaHex string) bool {
 	n, ok := new(big.Int).SetString(acikNHex, 16)
-	if !ok {
+	if !ok || n.BitLen() < 3072 || n.Bit(0) == 0 {
 		return false
 	}
 	imza, err := hex.DecodeString(imzaHex)
@@ -173,25 +207,8 @@ func guncelle() (bool, error) {
 		harita[k] = v
 	}
 
-	taban := runtime.GOOS + "-" + runtime.GOARCH
 	secilenHedef := istenenHedef
 	g, ok := harita[secilenHedef]
-	if !ok && secilenHedef != taban {
-		// Yalnızca sunucu manifestinde hiçbir varyant derlemesi yoksa (eski OSS sunucusu) taban hedefe düş
-		cmGirdi, cmVar := harita[taban+"-cm"]
-		varyantYok := !cmVar || (cmGirdi.Dosya == "" && cmGirdi.Sha256 == "")
-		if varyantYok {
-			if ayniSurumPaketDegisimi && mevcutHedef == taban {
-				return false, nil
-			}
-			if tg, tok := harita[taban]; tok && !ayniSurumPaketDegisimi {
-				secilenHedef = taban
-				g = tg
-				ok = true
-				istenenPaket = "cgm"
-			}
-		}
-	}
 	if !ok || g.Sha256 == "" || g.Imza == "" {
 		return false, fmt.Errorf("%s için yeni sürüm yok", istenenHedef)
 	}
@@ -212,11 +229,36 @@ func guncelle() (bool, error) {
 		return false, errors.New("indirilen dosyanın özeti imzalı özetle uyuşmuyor, reddedildi")
 	}
 	hedefYol := ikiliYolu()
-	gec := hedefYol + ".yeni"
-	if err := os.WriteFile(gec, ikili, 0o755); err != nil {
+	ustDizin := filepath.Dir(hedefYol)
+	if err := os.MkdirAll(ustDizin, 0o700); err != nil {
 		return false, err
 	}
-	// Yeni program gerçekten çalışıyor ve duyurulan sürümü bildiriyor mu?
+	gecDesen := ".gecici-ikili-*"
+	if runtime.GOOS == "windows" {
+		gecDesen = ".gecici-ikili-*.exe"
+	}
+	gecDosya, err := os.CreateTemp(ustDizin, gecDesen)
+	if err != nil {
+		return false, err
+	}
+	gec := gecDosya.Name()
+	if _, err := gecDosya.Write(ikili); err != nil {
+		_ = gecDosya.Close()
+		_ = os.Remove(gec)
+		return false, err
+	}
+	if runtime.GOOS != "windows" {
+		if err := gecDosya.Chmod(0o755); err != nil {
+			_ = gecDosya.Close()
+			_ = os.Remove(gec)
+			return false, err
+		}
+	}
+	if err := gecDosya.Close(); err != nil {
+		_ = os.Remove(gec)
+		return false, err
+	}
+	// Yeni program gerçekten çalışıyor, duyurulan sürümü ve beklenen paketi bildiriyor mu?
 	ctx, iptal := context.WithTimeout(context.Background(), 15*time.Second)
 	defer iptal()
 	cikti, err := komut(ctx, gec, "surum").Output()
@@ -224,10 +266,17 @@ func guncelle() (bool, error) {
 		os.Remove(gec)
 		return false, errors.New("yeni sürüm denetimden geçmedi, reddedildi")
 	}
-	// Bir sağlayıcı devre dışı bırakılıyorsa, yeni izole ikiliye geçmeden önce kancalarını temizle
+	paketCikti, errP := komut(ctx, gec, "paket").Output()
+	if errP != nil || paketTemizle(string(paketCikti)) != paketTemizle(istenenPaket) {
+		os.Remove(gec)
+		return false, errors.New("yeni ikili paket denetiminden geçmedi, reddedildi")
+	}
+	// Bir sağlayıcı devre dışı bırakılıyorsa, yeni izole ikiliye geçmeden önce kancalarını ve önbelleğini temizle
 	if sagClaudeEtkin && !strings.Contains(istenenPaket, "c") {
 		durumSatiriKaldir()
 		uyariKaldir()
+		_ = os.Remove(onbellekYolu())
+		_ = os.Remove(sonLimitYolu())
 	}
 	if sagGeminiEtkin && !strings.Contains(istenenPaket, "m") {
 		geminiKancaKaldir()
@@ -235,6 +284,11 @@ func guncelle() (bool, error) {
 	if err := yerineKoy(gec, hedefYol); err != nil {
 		os.Remove(gec)
 		return false, err
+	}
+	if !testModu {
+		if errZ := zamanlayiciYenile(hedefYol); errZ != nil {
+			logYaz("zamanlayıcı yenilenemedi: %v", errZ)
+		}
 	}
 	logYaz("güncellendi: sürüm %d (%s) -> %d (%s)", Surum, mevcutHedef, m.Ikili.Surum, secilenHedef)
 	return true, nil

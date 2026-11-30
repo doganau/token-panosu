@@ -8,10 +8,39 @@
 //  - 5 saatlik değer aynı fikir: aynı h_reset'te en büyük h_pct, yalnızca h_reset > şimdi ise.
 
 export const SAAT = 3600;
-export const DEDUPE_SN = 1800; // değişmeyen değer en geç 30 dakikada bir yeniden kaydedilir
+export const DEDUPE_SN = 240; // değişmeyen değer en geç 4 dakikada bir yeniden kaydedilir
+export const APP_ONCELIK_SN = 1200; // Claude Desktop (App) son 20 dakika içinde okunduysa CLI yerine önceliklidir
 
 // Pencere anahtarı: reset zamanı en yakın saate yuvarlanır (küçük sapmaları yutar)
 export const pencereAnahtari = (reset) => Math.round(reset / SAAT);
+
+// Okuma satırının kaynağını belirler: "elle" | "app" | "cli" | null
+export function satirKaynak(r, claudeLegacy = false) {
+  if (!r || typeof r !== "object") return null;
+  if (r.device_id === "" || r.manual === 1 || r.manual === true) return "elle";
+  let h = null;
+  if (r.ham) {
+    if (typeof r.ham === "object") h = r.ham;
+    else if (typeof r.ham === "string") {
+      try { h = JSON.parse(r.ham); } catch {}
+    }
+  }
+  if (h && (h.manual === 1 || h.manual === true)) return "elle";
+  if (r.kaynak_app === 1 || (h && h.kaynak_app === 1)) return "app";
+  if (r.kaynak_app === 0 || (h && h.kaynak_app === 0)) return "cli";
+  if (
+    claudeLegacy &&
+    h &&
+    typeof h === "object" &&
+    Object.hasOwn(h, "seven_day.used_percentage") &&
+    !Object.hasOwn(h, "seven_day.resets_at") &&
+    !Object.hasOwn(h, "agy_gemini.used_percentage") &&
+    !Object.hasOwn(h, "thirty_day.used_percentage")
+  ) {
+    return "app";
+  }
+  return null;
+}
 
 // Ham limit okumasından (istemci "l.r") geçmiş satırı üretir. haftaSonu: okumanın düştüğü haftanın bitişi.
 export function satirOf(lim, haftaSonu) {
@@ -22,39 +51,265 @@ export function satirOf(lim, haftaSonu) {
   if (w_pct !== null && w_reset === null) w_reset = haftaSonu; // reset bilinmiyorsa pencere = o haftanın bitişi
   const h_pct = sayi("five_hour.used_percentage");
   const h_reset = h_pct !== null ? sayi("five_hour.resets_at") : null;
-  return { t: lim.t, w_pct, w_reset, h_pct, h_reset };
+  const kaynak_app = r.kaynak_app === 1 ? 1 : r.kaynak_app === 0 ? 0 : null;
+  return { t: lim.t, w_pct, w_reset, h_pct, h_reset, kaynak_app };
 }
 
-// Aynı cihazın son satırıyla karşılaştırır: değer değiştiyse ya da 30 dk geçtiyse yeni satır yazılır.
-export function yeniSatirMi(son, s) {
+// Aynı cihazın son satırıyla karşılaştırır: değer/kaynak değiştiyse ya da 4 dk geçtiyse (veya App CLI'ın önüne geçiyorsa) yeni satır yazılır.
+export function yeniSatirMi(son, s, claudeLegacy = false) {
   if (!son) return true;
-  if (s.t <= son.t) return false; // eski ya da aynı zamanlı okuma
-  if (s.w_pct !== son.w_pct || s.w_reset !== son.w_reset || s.h_pct !== son.h_pct || s.h_reset !== son.h_reset) return true;
+  const sonKay = satirKaynak(son, claudeLegacy);
+  const yeniKay = satirKaynak(s, claudeLegacy);
+  if (s.t <= son.t) {
+    return yeniKay === "app" && sonKay !== "app" && son.t - s.t <= APP_ONCELIK_SN;
+  }
+  if (
+    s.w_pct !== son.w_pct ||
+    s.w_reset !== son.w_reset ||
+    s.h_pct !== son.h_pct ||
+    s.h_reset !== son.h_reset ||
+    (yeniKay && yeniKay !== sonKay)
+  ) {
+    return true;
+  }
   return s.t - son.t >= DEDUPE_SN;
 }
 
 // Verilen satırlardan (bir haftanın) etkin haftalık değeri üretir.
-// rows: [{t, w_pct, w_reset}], taban: bu t'den önceki okumalar yok sayılır.
-// Dönüş: {pct, set_at, wr, seri} ya da null. seri = en güncel penceredeki yüzdenin yükseldiği anlar (monoton basamak).
-export function etkinHafta(rows, taban = 0) {
-  const ok = rows.filter((r) => Number.isFinite(r.w_pct) && Number.isFinite(r.w_reset) && r.t >= (taban || 0)).sort((a, b) => a.t - b.t);
+// rows: [{t, w_pct, w_reset, ham?, device_id?, kaynak_app?}], taban: bu t'den önceki okumalar yok sayılır.
+// Dönüş: {pct, set_at, wr, seri, kaynak} ya da null. Claude App öncelikli ve en son güncellenen okumanın yüzdesi esas alınır.
+export function etkinHafta(rows, taban = 0, claudeLegacy = false) {
+  const ok = rows
+    .filter((r) => Number.isFinite(r.w_pct) && Number.isFinite(r.w_reset) && r.t >= (taban || 0))
+    .sort((a, b) => a.t - b.t || (satirKaynak(a, claudeLegacy) === "app" ? 1 : 0) - (satirKaynak(b, claudeLegacy) === "app" ? 1 : 0));
   if (!ok.length) return null;
   const son = Math.max(...ok.map((r) => pencereAnahtari(r.w_reset))); // en yeni pencere (eski pencereden gecikmiş okuma sayılmaz)
-  const pencere = ok.filter((r) => pencereAnahtari(r.w_reset) === son);
-  let max = -Infinity, set_at = 0;
-  const seri = [];
-  for (const r of pencere) {
-    if (r.t > set_at) set_at = r.t;
-    if (r.w_pct > max) { max = r.w_pct; seri.push({ t: r.t, pct: r.w_pct }); }
+  const pencere = ok
+    .filter((r) => Math.abs(pencereAnahtari(r.w_reset) - son) <= 2)
+    .map((r) => ({ ...r, _k: satirKaynak(r, claudeLegacy) }));
+  const appSatirlari = pencere.filter((r) => r._k === "app");
+  const appYakindaVar = (t) => appSatirlari.some((a) => Math.abs(t - a.t) <= APP_ONCELIK_SN);
+  let yetkili = appSatirlari.length
+    ? pencere.filter((r) => r._k === "app" || r._k === "elle" || r.device_id === "" || !appYakindaVar(r.t))
+    : pencere;
+  if (!yetkili.length) yetkili = pencere;
+  let enYuksekPct = -Infinity;
+  const suzulenYetkili = [];
+  for (const r of yetkili) {
+    if (r._k === "cli" && r.w_pct < enYuksekPct - 1e-9) continue;
+    suzulenYetkili.push(r);
+    if (r.w_pct > enYuksekPct) enYuksekPct = r.w_pct;
   }
-  return { pct: max, set_at, wr: son * SAAT, seri };
+  const sonYetkili = suzulenYetkili[suzulenYetkili.length - 1] || yetkili[yetkili.length - 1];
+  const seri = [];
+  for (const r of suzulenYetkili) {
+    const n = seri.length;
+    if (!n || r.w_pct !== seri[n - 1].pct) {
+      seri.push({ t: r.t, pct: r.w_pct });
+    } else if (n >= 2 && seri[n - 2].pct === r.w_pct) {
+      // Aynı yüzde sürerken son doğrulanan zamanı güncel tut (plato bitiş çapası)
+      seri[n - 1] = { t: r.t, pct: r.w_pct };
+    } else if (r.t > seri[n - 1].t) {
+      seri.push({ t: r.t, pct: r.w_pct });
+    }
+  }
+  return { pct: sonYetkili.w_pct, set_at: sonYetkili.t, wr: son * SAAT, seri, kaynak: sonYetkili._k || null, device_id: sonYetkili.device_id || "" };
 }
 
-// Şu anki 5 saatlik pencere: h_reset > now olanlar arasında en yeni pencerenin en büyük h_pct'si.
-export function etkin5(rows, now) {
-  const ok = rows.filter((r) => Number.isFinite(r.h_pct) && Number.isFinite(r.h_reset) && r.h_reset > now);
-  if (!ok.length) return null;
-  const son = Math.max(...ok.map((r) => pencereAnahtari(r.h_reset)));
-  const pencere = ok.filter((r) => pencereAnahtari(r.h_reset) === son);
-  return { pct: Math.max(...pencere.map((r) => r.h_pct)), reset: Math.max(...pencere.map((r) => r.h_reset)) };
+// Şu anki 5 saatlik pencere: App öncelikli ve en güncel okumanın yüzdesi.
+export function etkin5(rows, now, claudeLegacy = false) {
+  const sirali = (rows || [])
+    .filter((r) => r && Number.isFinite(r.t))
+    .map((r) => ({ ...r, _k: satirKaynak(r, claudeLegacy) }))
+    .sort((a, b) => a.t - b.t || (a._k === "app" ? 1 : 0) - (b._k === "app" ? 1 : 0));
+  let sonAppRow = null;
+  for (const r of sirali) {
+    if (r._k === "app") sonAppRow = r;
+  }
+  const tazeApp5h = [];
+  const diger5h = [];
+  for (const r of sirali) {
+    if (!Number.isFinite(r.h_pct)) continue;
+    const gecerliReset = Number.isFinite(r.h_reset) && r.h_reset > now;
+    const resetsizApp =
+      r._k === "app" &&
+      (r.h_reset === null || r.h_reset === undefined) &&
+      r.t > now - 3600 &&
+      (!sonAppRow || r.t >= sonAppRow.t);
+    if (!gecerliReset && !resetsizApp) continue;
+    if (r._k === "app") tazeApp5h.push(r);
+    else diger5h.push(r);
+  }
+  const tum5h = [...tazeApp5h, ...diger5h].sort((a, b) => a.t - b.t);
+  if (!tum5h.length) return null;
+  const sonGenelT = tum5h[tum5h.length - 1].t;
+  if (tazeApp5h.length > 0 && sonGenelT - tazeApp5h[tazeApp5h.length - 1].t <= APP_ONCELIK_SN) {
+    const sonApp5 = tazeApp5h[tazeApp5h.length - 1];
+    let res = Number.isFinite(sonApp5.h_reset) && sonApp5.h_reset > now ? sonApp5.h_reset : null;
+    if (res === null && diger5h.length > 0) {
+      const sonCli5 = diger5h[diger5h.length - 1];
+      if (Number.isFinite(sonCli5.h_reset) && sonCli5.h_reset > now && Math.abs(sonCli5.t - sonApp5.t) <= APP_ONCELIK_SN) {
+        res = sonCli5.h_reset;
+      }
+    }
+    return { pct: sonApp5.h_pct, reset: res };
+  }
+  const son5 = tum5h[tum5h.length - 1];
+  return { pct: son5.h_pct, reset: Number.isFinite(son5.h_reset) ? son5.h_reset : null };
+}
+
+// Saatlik ve 5 dakikalık harcama satırlarını (usd hesaplı) birleştirerek marjinal dağılım dilimleri üretir.
+export function dilimBirlestir(saatlikSatirlar, besDkSatirlar, modelUygun = null) {
+  const saatlikMap = new Map();
+  for (const r of saatlikSatirlar || []) {
+    if (!r || !r.device_id || !Number.isFinite(r.hour) || !Number.isFinite(r.usd) || r.usd <= 0) continue;
+    if (modelUygun && !modelUygun(r.model)) continue;
+    const k = `${r.device_id}|${r.hour}`;
+    const mu = Number.isFinite(r.max_upd) ? r.max_upd : 0;
+    const prev = saatlikMap.get(k);
+    if (prev) {
+      prev.usd += r.usd;
+      if (mu > prev.maxUpd) prev.maxUpd = mu;
+    } else {
+      saatlikMap.set(k, { device_id: r.device_id, hour: r.hour, usd: r.usd, maxUpd: mu });
+    }
+  }
+  const besMap = new Map();
+  for (const r of besDkSatirlar || []) {
+    if (!r || !r.device_id || !Number.isFinite(r.bucket) || !Number.isFinite(r.usd) || r.usd <= 0) continue;
+    if (modelUygun && !modelUygun(r.model)) continue;
+    const saat = Math.floor(r.bucket / SAAT) * SAAT;
+    const k = `${r.device_id}|${saat}`;
+    let g = besMap.get(k);
+    if (!g) {
+      g = { device_id: r.device_id, toplamUsd: 0, kutular: new Map() };
+      besMap.set(k, g);
+    }
+    g.toplamUsd += r.usd;
+    g.kutular.set(r.bucket, (g.kutular.get(r.bucket) || 0) + r.usd);
+  }
+  const dilimler = [];
+  for (const [k, s] of saatlikMap) {
+    const b = besMap.get(k);
+    const sure = s.maxUpd > s.hour && s.maxUpd < s.hour + SAAT
+      ? Math.max(300, Math.min(SAAT, s.maxUpd - s.hour))
+      : SAAT;
+    if (b && b.kutular.size > 0) {
+      const kalan = s.usd - b.toplamUsd;
+      if (kalan > 1e-6 && b.toplamUsd >= s.usd * 0.85) {
+        const olcek = s.usd / b.toplamUsd;
+        for (const [bucket, usd] of b.kutular) {
+          dilimler.push({ device_id: s.device_id, t: bucket, sure: 300, usd: usd * olcek });
+        }
+      } else {
+        for (const [bucket, usd] of b.kutular) {
+          dilimler.push({ device_id: s.device_id, t: bucket, sure: 300, usd });
+        }
+        if (kalan > 1e-6) {
+          dilimler.push({ device_id: s.device_id, t: s.hour, sure, usd: kalan });
+        }
+      }
+    } else {
+      dilimler.push({ device_id: s.device_id, t: s.hour, sure, usd: s.usd });
+    }
+  }
+  for (const [k, b] of besMap) {
+    if (saatlikMap.has(k)) continue;
+    for (const [bucket, usd] of b.kutular) {
+      dilimler.push({ device_id: b.device_id, t: bucket, sure: 300, usd });
+    }
+  }
+  return dilimler;
+}
+
+// Parçalı (aralık bazlı) marjinal kota paylaştırma: her limit artış adımını yalnızca o aralıkta çalışan cihazlara dağıtır.
+export function kotaPaylastir({ seri = [], pct, setAt = 0, elle = false, bas = 0, son = 0, dilimler = [] } = {}) {
+  if (pct === null || pct === undefined || !Number.isFinite(pct) || pct < 0) return null;
+  if (pct === 0) return { pct: 0, byDevice: {}, kayitsizPct: 0 };
+
+  const duzgunSeri = (seri || [])
+    .filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.pct) && (son <= 0 || p.t <= son))
+    .sort((a, b) => a.t - b.t);
+
+  const adimlar = [];
+  if (elle && duzgunSeri.length <= 1) {
+    adimlar.push({ bas, son: Math.max(bas + 1, son || setAt || bas + 1), dp: pct });
+  } else {
+    let prevPct = 0;
+    let prevT = bas;
+    for (const p of duzgunSeri) {
+      if (p.pct > prevPct + 1e-9) {
+        const b = Math.max(prevT + 1, p.t);
+        adimlar.push({ bas: prevT, son: b, dp: p.pct - prevPct });
+        prevPct = p.pct;
+        prevT = Math.max(prevT, p.t);
+      } else if (Math.abs(p.pct - prevPct) <= 1e-9 && p.t > prevT) {
+        // Aynı yüzdeyi doğrulayan son okuma plato bitişini ileri taşır; bayat düşüşler (p.pct < prevPct) asla çapayı taşımaz
+        prevT = p.t;
+      }
+    }
+    if (pct > prevPct + 1e-9) {
+      const bitis = (setAt > prevT && (son <= 0 || setAt <= son))
+        ? setAt
+        : (son > prevT ? son : prevT + 1);
+      adimlar.push({ bas: prevT, son: Math.max(prevT + 1, bitis), dp: pct - prevPct });
+    }
+  }
+
+  const aralikPayi = (a, b) => {
+    const map = new Map();
+    let top = 0;
+    for (const s of dilimler) {
+      const ov = Math.max(0, Math.min(s.t + s.sure, b) - Math.max(s.t, a));
+      if (ov <= 0) continue;
+      const u = s.usd * (ov / s.sure);
+      if (u <= 0) continue;
+      map.set(s.device_id, (map.get(s.device_id) || 0) + u);
+      top += u;
+    }
+    return { map, top };
+  };
+
+  const sonSinir = Math.max(bas + 1, son || setAt || (adimlar.length ? adimlar[adimlar.length - 1].son : bas + 1));
+  const toplamTum = aralikPayi(bas, sonSinir);
+  const ortUsdBirim = toplamTum.top > 1e-9 && pct > 0 ? toplamTum.top / pct : 0;
+
+  const byDevice = {};
+  const ekle = (map, top, pay) => {
+    if (top <= 1e-9 || pay <= 0) return false;
+    for (const [devId, u] of map) {
+      byDevice[devId] = (byDevice[devId] || 0) + pay * (u / top);
+    }
+    return true;
+  };
+  const yedekDagit = (bitis, pay) => {
+    const birik = aralikPayi(bas, bitis);
+    if (ekle(birik.map, birik.top, pay)) return;
+    ekle(toplamTum.map, toplamTum.top, pay);
+  };
+
+  for (const adim of adimlar) {
+    let { map, top } = aralikPayi(adim.bas, adim.son);
+    if (top <= 1e-9 && adim.bas > bas && adim.son - adim.bas <= 1800) {
+      ({ map, top } = aralikPayi(Math.max(bas, adim.bas - 300), adim.son));
+    }
+    if (top <= 1e-9) {
+      yedekDagit(adim.son, adim.dp);
+      continue;
+    }
+    const beklenen = ortUsdBirim * adim.dp;
+    if (beklenen > 0 && top < beklenen * 0.25) {
+      const dogrudanPay = adim.dp * (top / beklenen);
+      ekle(map, top, dogrudanPay);
+      yedekDagit(adim.son, adim.dp - dogrudanPay);
+    } else {
+      ekle(map, top, adim.dp);
+    }
+  }
+  const dagitilanTop = Object.values(byDevice).reduce((a, v) => a + v, 0);
+  if (dagitilanTop > pct + 1e-9) {
+    const olcek = pct / dagitilanTop;
+    for (const k of Object.keys(byDevice)) byDevice[k] *= olcek;
+  }
+  return { pct, byDevice, kayitsizPct: 0 };
 }

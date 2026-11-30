@@ -26,6 +26,13 @@ acik_n="${TOKEN_PANOSU_ACIK_N:-}"
 if [ -z "$acik_n" ] && [ "${TOKEN_PANOSU_MUHUR_YOK:-}" != "1" ] && command -v python3 >/dev/null 2>&1; then
   acik_n="$(python3 araclar/imzala.py acik-anahtar 2>/dev/null || true)"
 fi
+if [ "${TOKEN_PANOSU_MUHUR_YOK:-}" != "1" ] && [ -z "${TOKEN_PANOSU_MUHUR_HEX:-}" ] && command -v python3 >/dev/null 2>&1; then
+  muhur_ana="$(python3 araclar/imzala.py muhur-anahtar 2>/dev/null || true)"
+  if [ -n "$muhur_ana" ]; then
+    TOKEN_PANOSU_MUHUR_HEX="$muhur_ana"
+    export TOKEN_PANOSU_MUHUR_HEX
+  fi
+fi
 
 sha256_hesapla() {
   if command -v shasum >/dev/null 2>&1; then

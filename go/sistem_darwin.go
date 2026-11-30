@@ -81,21 +81,61 @@ func plistIcerik(ikili string) string {
 `, launchdEtiket, xmlKacis(ikili), xmlKacis(logYolu()))
 }
 
+func launchdYukluMu(alan string) bool {
+	return exec.Command("/bin/launchctl", "print", alan+"/"+launchdEtiket).Run() == nil
+}
+
+func launchdAyrikYenile(alan, yol string) error {
+	c := exec.Command("/bin/sh", "-c", `sleep 1; /bin/launchctl bootout "$1" "$2" >/dev/null 2>&1 || true; /bin/launchctl bootstrap "$1" "$2" >/dev/null 2>&1`, "_", alan, yol)
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return c.Start()
+}
+
 // LaunchAgent: oturum açılınca (yeniden başlatmadan sonra da) kendiliğinden yüklenir, 5 dakikada bir çalışır
 func zamanlayiciKur(ikili string) error {
 	yol := plistYolu()
 	if err := os.MkdirAll(filepath.Dir(yol), 0o755); err != nil {
 		return err
 	}
+	icerik := plistIcerik(ikili)
 	alan := fmt.Sprintf("gui/%d", os.Getuid())
+	if os.Getenv("XPC_SERVICE_NAME") == launchdEtiket {
+		if err := os.WriteFile(yol, []byte(icerik), 0o644); err != nil {
+			return err
+		}
+		return launchdAyrikYenile(alan, yol)
+	}
 	_ = exec.Command("/bin/launchctl", "bootout", alan, yol).Run()
-	if err := os.WriteFile(yol, []byte(plistIcerik(ikili)), 0o644); err != nil {
+	if err := os.WriteFile(yol, []byte(icerik), 0o644); err != nil {
 		return err
 	}
 	if out, err := exec.Command("/bin/launchctl", "bootstrap", alan, yol).CombinedOutput(); err != nil {
 		return fmt.Errorf("launchctl: %v %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+func zamanlayiciYenile(ikili string) error {
+	yol := plistYolu()
+	icerik := plistIcerik(ikili)
+	alan := fmt.Sprintf("gui/%d", os.Getuid())
+	yuklu := launchdYukluMu(alan)
+	if mevcut, err := os.ReadFile(yol); err == nil && string(mevcut) == icerik && yuklu {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(yol), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(yol, []byte(icerik), 0o644); err != nil {
+		return err
+	}
+	if !yuklu {
+		if out, err := exec.Command("/bin/launchctl", "bootstrap", alan, yol).CombinedOutput(); err != nil {
+			return fmt.Errorf("launchctl: %v %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	return launchdAyrikYenile(alan, yol)
 }
 
 func zamanlayiciKaldir() {

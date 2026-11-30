@@ -406,37 +406,90 @@ const claudeTamMi = (l, enAz) =>
   Object.keys(l).length >= enAz && AILELER.filter((a) => a !== "mythos").every((a) => Object.keys(l).some((k) => k.includes(a)));
 const geminiTamMi = (l) => Object.keys(l).length >= 5 && Object.keys(l).some((k) => k.includes("flash"));
 
+const METIN_UST_BAYT = 2 * 1024 * 1024;
+const LITELLM_UST_BAYT = 15 * 1024 * 1024;
+
+async function sinirliMetinOku(res, maxBayt) {
+  const cl = Number(res.headers && res.headers.get && res.headers.get("content-length"));
+  if (Number.isFinite(cl) && cl > maxBayt) throw new Error("yanıt çok büyük");
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const metin = await res.text();
+    if (metin.length > maxBayt) throw new Error("yanıt çok büyük");
+    return metin;
+  }
+  const okuyucu = res.body.getReader();
+  const parcalar = [];
+  let toplam = 0;
+  try {
+    while (true) {
+      const { done, value } = await okuyucu.read();
+      if (done) break;
+      toplam += value.byteLength;
+      if (toplam > maxBayt) {
+        await okuyucu.cancel().catch(() => {});
+        throw new Error("yanıt çok büyük");
+      }
+      parcalar.push(value);
+    }
+  } finally {
+    okuyucu.releaseLock?.();
+  }
+  const birlesik = new Uint8Array(toplam);
+  let ofset = 0;
+  for (const p of parcalar) {
+    birlesik.set(p, ofset);
+    ofset += p.byteLength;
+  }
+  return new TextDecoder().decode(birlesik);
+}
+
 export async function fiyatlariIndir(fetchFn = fetch) {
   const notlar = [];
   let claudeResmi = {}, geminiResmi = {}, litellm = {};
   const kaynaklar = [];
+  const zamanSinyali = () => (typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined);
 
   const [rClaude, rGemini, rLite] = await Promise.allSettled([
-    fetchFn(RESMI_ADRES, { headers: { accept: "text/markdown, text/plain" }, cf: { cacheTtl: 0 } }),
-    fetchFn(GEMINI_RESMI_ADRES, { headers: { accept: "text/markdown, text/plain" }, cf: { cacheTtl: 0 } }),
-    fetchFn(LITELLM_ADRES),
+    fetchFn(RESMI_ADRES, { headers: { accept: "text/markdown, text/plain" }, cf: { cacheTtl: 0 }, signal: zamanSinyali() }),
+    fetchFn(GEMINI_RESMI_ADRES, { headers: { accept: "text/markdown, text/plain" }, cf: { cacheTtl: 0 }, signal: zamanSinyali() }),
+    fetchFn(LITELLM_ADRES, { signal: zamanSinyali() }),
   ]);
 
   if (rClaude.status === "fulfilled" && rClaude.value.ok) {
-    claudeResmi = resmiAyristir(await rClaude.value.text());
-    if (claudeTamMi(claudeResmi, 8)) kaynaklar.push("Anthropic resmî");
-    else { notlar.push("Anthropic resmî tablo okunamadı"); claudeResmi = {}; }
+    try {
+      claudeResmi = resmiAyristir(await sinirliMetinOku(rClaude.value, METIN_UST_BAYT));
+      if (claudeTamMi(claudeResmi, 8)) kaynaklar.push("Anthropic resmî");
+      else { notlar.push("Anthropic resmî tablo okunamadı"); claudeResmi = {}; }
+    } catch {
+      notlar.push("Anthropic resmî tablo okunamadı");
+      claudeResmi = {};
+    }
   } else {
     notlar.push(rClaude.status === "fulfilled" ? `Anthropic ${rClaude.value.status}` : "Anthropic sayfasına ulaşılamadı");
   }
 
   if (rGemini.status === "fulfilled" && rGemini.value.ok) {
-    geminiResmi = geminiResmiAyristir(await rGemini.value.text());
-    if (geminiTamMi(geminiResmi)) kaynaklar.push("Gemini resmî");
-    else { notlar.push("Gemini resmî tablo okunamadı"); geminiResmi = {}; }
+    try {
+      geminiResmi = geminiResmiAyristir(await sinirliMetinOku(rGemini.value, METIN_UST_BAYT));
+      if (geminiTamMi(geminiResmi)) kaynaklar.push("Gemini resmî");
+      else { notlar.push("Gemini resmî tablo okunamadı"); geminiResmi = {}; }
+    } catch {
+      notlar.push("Gemini resmî tablo okunamadı");
+      geminiResmi = {};
+    }
   } else {
     notlar.push(rGemini.status === "fulfilled" ? `Gemini ${rGemini.value.status}` : "Gemini sayfasına ulaşılamadı");
   }
 
   if (rLite.status === "fulfilled" && rLite.value.ok) {
-    litellm = litellmAyristir(await rLite.value.json());
-    if (claudeTamMi(litellm, 20)) kaynaklar.push("LiteLLM (Claude/OpenAI/Gemini)");
-    else { notlar.push("LiteLLM listesi eksik"); litellm = {}; }
+    try {
+      litellm = litellmAyristir(JSON.parse(await sinirliMetinOku(rLite.value, LITELLM_UST_BAYT)));
+      if (claudeTamMi(litellm, 20)) kaynaklar.push("LiteLLM (Claude/OpenAI/Gemini)");
+      else { notlar.push("LiteLLM listesi eksik"); litellm = {}; }
+    } catch {
+      notlar.push("LiteLLM listesi okunamadı");
+      litellm = {};
+    }
   } else {
     notlar.push(rLite.status === "fulfilled" ? `LiteLLM ${rLite.value.status}` : "LiteLLM'e ulaşılamadı");
   }
@@ -502,15 +555,21 @@ const surumKarsilastir = (a, b) => {
   return 0;
 };
 
+const sahipKayit = (obj, ad) => (obj && typeof obj === "object" && Object.hasOwn(obj, ad) && gecerliKayit(obj[ad]) ? obj[ad] : null);
+
 // Model adına göre eşleşen katalog anahtarı ve fiyat kaydı: tam ad, alt model (agy-/openai-), seviye/tarih eki atılmış ad, aile yedeği
 export function eslesenModelBul(liste, model, zaman) {
-  const l = liste || YERLESIK;
+  const l = liste && typeof liste === "object" ? liste : YERLESIK;
   const ad = String(tabanAd(String(model || ""))).toLowerCase();
-  const don = (anahtar) => ({ anahtar, kayit: donemliKayit(anahtar, l[anahtar] || YERLESIK[anahtar], zaman) });
+  const don = (anahtar) => {
+    const taban = sahipKayit(l, anahtar) || sahipKayit(YERLESIK, anahtar) || YERLESIK["claude-opus-5-5"];
+    const k = donemliKayit(anahtar, taban, zaman);
+    return { anahtar, kayit: gecerliKayit(k) ? k : YERLESIK["claude-opus-5-5"] };
+  };
 
-  if (ad === "agy-gemini" && !(l[ad] && l[ad].ozel)) return eslesenModelBul(l, "gemini-4-argon", zaman);
+  if (ad === "agy-gemini" && !(sahipKayit(l, ad) && l[ad].ozel)) return eslesenModelBul(l, "gemini-4-argon", zaman);
   if (Object.hasOwn(ESKI_MODEL_ESLEME, ad)) return eslesenModelBul(l, ESKI_MODEL_ESLEME[ad], zaman);
-  if (l[ad]) return don(ad);
+  if (sahipKayit(l, ad)) return don(ad);
 
   if (ad.startsWith(AGY_EKI)) {
     const alt = ad.slice(AGY_EKI.length);
@@ -526,7 +585,7 @@ export function eslesenModelBul(liste, model, zaman) {
     ) {
       return eslesenModelBul(l, alt, zaman);
     }
-    return don(l["gemini-4-argon"] || YERLESIK["gemini-4-argon"] ? "gemini-4-argon" : "gemini-3.1-pro");
+    return don(sahipKayit(l, "gemini-4-argon") || sahipKayit(YERLESIK, "gemini-4-argon") ? "gemini-4-argon" : "gemini-3.1-pro");
   }
 
   if (ad.startsWith("openai-")) {
@@ -539,14 +598,14 @@ export function eslesenModelBul(liste, model, zaman) {
 
   let s = ad.replace(/-\d{8}$/, "").replace(/-\d{4}-\d{2}-\d{2}$/, "").replace(SEVIYE_EKI_RE, "");
   if (Object.hasOwn(ESKI_MODEL_ESLEME, s)) return eslesenModelBul(l, ESKI_MODEL_ESLEME[s], zaman);
-  if (l[s]) return don(s);
+  if (sahipKayit(l, s)) return don(s);
   // Claude'da noktalı ya da tireli sürüm farkını normalize et (ör. claude-opus-5.5 -> claude-opus-5-5)
   if (s.startsWith("claude-") && s.includes(".")) {
     const tireli = s.replace(/\./g, "-");
-    if (l[tireli]) return don(tireli);
+    if (sahipKayit(l, tireli)) return don(tireli);
   }
   while (s.includes("-")) {
-    if (l[s]) return don(s);
+    if (sahipKayit(l, s)) return don(s);
     s = s.slice(0, s.lastIndexOf("-"));
   }
 
@@ -578,7 +637,7 @@ export function eslesenModelBul(liste, model, zaman) {
   }
   for (const a of AILELER) {
     if (!ad.includes(a)) continue;
-    const aday = Object.keys(l).filter((k) => k.startsWith("claude-") && k.includes(a)).sort(surumKarsilastir).pop();
+    const aday = Object.keys(l).filter((k) => k.startsWith("claude-") && k.includes(a) && sahipKayit(l, k)).sort(surumKarsilastir).pop();
     if (aday) return don(aday);
   }
   return don("claude-opus-5-5");
@@ -591,7 +650,8 @@ export function kayitBul(liste, model, zaman) {
 // Satırın fiyat dizisi: "@uzun" satırları (varsa) yüksek fiyattan
 export function fiyatBul(liste, model, zaman) {
   const k = kayitBul(liste, model, zaman);
-  return String(model || "").endsWith(UZUN_EKI) && k.u ? k.u.f : k.b;
+  if (!gecerliKayit(k)) return YERLESIK["claude-opus-5-5"].b;
+  return String(model || "").endsWith(UZUN_EKI) && k.u && gecerliFiyat(k.u.f) ? k.u.f : k.b;
 }
 
 // İstemciye gönderilen eşikler: {"claude-haiku-5-5": 100000, "gemini-3.1-pro": 200000, "gpt-5.4": 272000, ...}
@@ -599,7 +659,12 @@ export function esikler(liste, zaman) {
   const e = {};
   for (const [ad, hamK] of Object.entries(liste || {})) {
     const k = donemliKayit(ad, hamK, zaman);
-    if (k && k.u) e[ad] = k.u.esik;
+    if (k && k.u && Number.isSafeInteger(k.u.esik) && k.u.esik > 0) {
+      e[ad] = k.u.esik;
+      if (!ad.startsWith(AGY_EKI) && !Object.hasOwn(e, AGY_EKI + ad)) {
+        e[AGY_EKI + ad] = k.u.esik;
+      }
+    }
   }
   return e;
 }

@@ -2,19 +2,11 @@
 
 package main
 
-// Limit payı uyarısı (sürüm 17+).
-//
-// Sunucu her gönderim cevabında bu bilgisayarın sahibinin (üye ya da tek bilgisayar) bu haftaki limit
-// payını doldurup doldurmadığını söyler (asim). Doldurduysa:
-//   - payın dolduğu ilk anda bir kez bildirim gösterilir,
-//   - Claude Code'a kurulan UserPromptSubmit kancası sayesinde kullanıcı her yeni istek gönderdiğinde
-//     bildirim tekrar gösterilir. Kanca yalnızca yerel asim.json dosyasına bakar: ağa çıkmaz, Claude'un
-//     isteğini engellemez, çıktı vermez (Claude'un bağlamına hiçbir şey eklenmez).
-// Pay dolmadıysa dosya silinir ve kanca hiçbir şey yapmaz.
+// Claude Code UserPromptSubmit kanca yönetimi (sürüm 17+).
+// Limit aşımı değerlendirmesi, tek/kullandikca/kapali modları ve masaüstü bildirimi uyari_genel.go içindedir.
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,99 +16,10 @@ import (
 )
 
 const (
-	uyariAnahtar       = "uyari"
-	uyariGosterAnahtar = "_uyari-goster"
-	uyariEskime        = 30 * 60 // asim.json bundan eskiyse (gönderim çalışmıyorsa) uyarı gösterilmez
-	uyariAralik        = 10      // art arda iki uyarı arasında en az (sn)
-	uyariYedekEki      = ".token-panosu-uyari-yedek"
-	uyariOlay          = "UserPromptSubmit"
+	uyariAnahtar  = "uyari"
+	uyariYedekEki = ".token-panosu-uyari-yedek"
+	uyariOlay     = "UserPromptSubmit"
 )
-
-func asimYolu() string     { return filepath.Join(dizin, "asim.json") }
-func uyariSonYolu() string { return filepath.Join(dizin, "uyari_son") }
-
-func asimGecerli(a *asimDurumu) bool {
-	if a == nil {
-		return false
-	}
-	ok := func(x []float64) bool { return len(x) == 2 && x[0] >= 0 && x[0] <= 1000 && x[1] > 0 && x[1] <= 100 }
-	if !ok(a.W) {
-		a.W = nil
-	}
-	if !ok(a.F) {
-		a.F = nil
-	}
-	a.Ad = bildirimTemizle(a.Ad, 40)
-	return a.W != nil || a.F != nil
-}
-
-func asimOku() (*asimDurumu, bool) {
-	b, err := os.ReadFile(asimYolu())
-	if err != nil {
-		return nil, false
-	}
-	var a asimDurumu
-	if json.Unmarshal(b, &a) != nil || !asimGecerli(&a) {
-		return nil, false
-	}
-	return &a, true
-}
-
-// Gönderim cevabını işler: pay doluysa dosyayı yazar (doluluk yeni başladıysa hemen bir kez uyarır), değilse siler.
-func asimIsle(a *asimDurumu, simdi int64) {
-	if !asimGecerli(a) {
-		if _, var_ := asimOku(); var_ {
-			logYaz("limit payı uyarısı kalktı")
-		}
-		_ = os.Remove(asimYolu())
-		return
-	}
-	_, onceVardi := asimOku()
-	a.T = simdi
-	b, err := json.Marshal(a)
-	if err != nil {
-		return
-	}
-	_ = dosyaYaz(asimYolu(), b, 0o600)
-	if !onceVardi {
-		logYaz("limit payı doldu: uyarı açıldı")
-		uyariGoster()
-	}
-}
-
-func uyariMetni(a *asimDurumu) (string, string) {
-	baslik := "Claude limit payın doldu"
-	if a.Ad != "" {
-		baslik = a.Ad + ": Claude limit payın doldu"
-	}
-	var parca []string
-	f := func(x float64) string { return strconv.FormatFloat(x, 'f', 1, 64) }
-	if a.W != nil {
-		parca = append(parca, fmt.Sprintf("Haftalık: %%%s kullandın, hakkın %%%s.", f(a.W[0]), f(a.W[1])))
-	}
-	if a.F != nil {
-		parca = append(parca, fmt.Sprintf("Fable: %%%s kullandın, hakkın %%%s.", f(a.F[0]), f(a.F[1])))
-	}
-	parca = append(parca, "Kullanmaya devam ettikçe bu uyarı her istekte tekrar gelir.")
-	return baslik, strings.Join(parca, " ")
-}
-
-// Bildirimi gösterir (ayrı süreçte çağrılır; kancayı bekletmemek için)
-func uyariGoster() {
-	defer func() { _ = recover() }()
-	a, ok := asimOku()
-	if !ok {
-		return
-	}
-	baslik, metin := uyariMetni(a)
-	if testModu {
-		_ = bildirimTestYaz(0, baslik, metin)
-		return
-	}
-	if err := bildirimGoster(baslik, metin); err != nil {
-		logYaz("limit uyarısı gösterilemedi: %v", err)
-	}
-}
 
 // Claude Code kancası: her zaman hemen ve 0 ile çıkar, çıktı vermez
 func uyariKomutu() {
@@ -124,7 +27,10 @@ func uyariKomutu() {
 	_, _ = stdinOku() // kancanın girdisi okunup atılır
 	a, ok := asimOku()
 	simdi := time.Now().Unix()
-	if !ok || simdi-a.T > uyariEskime || a.T > simdi+300 {
+	if !ok || a.Mod == "kapali" || a.Mod == "tek" || simdi-a.T > uyariEskime || a.T > simdi+300 {
+		return
+	}
+	if _, clVar := a.Saglayicilar["claude"]; !clVar {
 		return
 	}
 	if b, err := os.ReadFile(uyariSonYolu()); err == nil {
@@ -137,7 +43,7 @@ func uyariKomutu() {
 	if err != nil {
 		return
 	}
-	c := exec.Command(exe, uyariGosterAnahtar)
+	c := exec.Command(exe, uyariGosterAnahtar, "claude")
 	c.Stdin, c.Stdout, c.Stderr = nil, nil, nil
 	if c.Start() == nil {
 		_ = c.Process.Release() // beklenmez: Claude isteği hemen devam eder
@@ -181,6 +87,32 @@ func kancaAyikla(liste []any) (bulundu bool, kalan []any) {
 	return
 }
 
+func kancaKomutOnar(liste []any, hedefKomut string) (bulundu bool, degisti bool) {
+	for _, e := range liste {
+		grup, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		ic, _ := grup["hooks"].([]any)
+		for _, h := range ic {
+			hm, ok := h.(map[string]any)
+			if !ok {
+				continue
+			}
+			k, _ := hm["command"].(string)
+			if !bizimKancaMi(k) {
+				continue
+			}
+			bulundu = true
+			if k != hedefKomut {
+				hm["command"] = hedefKomut
+				degisti = true
+			}
+		}
+	}
+	return
+}
+
 func uyariKurDizin(d string) error {
 	yol := filepath.Join(d, "settings.json")
 	m, var_, err := ayarlarOku(yol)
@@ -201,8 +133,22 @@ func uyariKurDizin(d string) error {
 		}
 		liste = l
 	}
-	if bulundu, _ := kancaAyikla(liste); bulundu {
-		return nil
+	exe, err := filepath.Abs(ikiliYolu())
+	if err != nil {
+		return err
+	}
+	hedefKomut := komutTirnakla(exe) + " " + uyariAnahtar
+	if bulundu, degisti := kancaKomutOnar(liste, hedefKomut); bulundu {
+		if !degisti {
+			return nil
+		}
+		hooks[uyariOlay] = liste
+		hb, err := json.Marshal(hooks)
+		if err != nil {
+			return err
+		}
+		m["hooks"] = hb
+		return ayarlarYaz(yol, m)
 	}
 	if var_ {
 		if _, err := os.Stat(yol + uyariYedekEki); os.IsNotExist(err) {
@@ -215,12 +161,8 @@ func uyariKurDizin(d string) error {
 			}
 		}
 	}
-	exe, err := filepath.Abs(ikiliYolu())
-	if err != nil {
-		return err
-	}
 	liste = append(liste, map[string]any{
-		"hooks": []any{map[string]any{"type": "command", "command": komutTirnakla(exe) + " " + uyariAnahtar, "timeout": 10}},
+		"hooks": []any{map[string]any{"type": "command", "command": hedefKomut, "timeout": 10}},
 	})
 	hooks[uyariOlay] = liste
 	hb, err := json.Marshal(hooks)
@@ -239,7 +181,7 @@ func uyariKayitli() []string {
 	return l
 }
 
-// kur sırasında ve gonder başında: kaydı olmayan Claude klasörlerine kancayı kurar. Hata gönderimi bozmaz.
+// kur sırasında ve gonder başında: Claude klasörlerine kancayı kurar ve eski komutu onarır. Hata gönderimi bozmaz.
 func uyariKur() {
 	defer func() {
 		if r := recover(); r != nil {
@@ -249,16 +191,15 @@ func uyariKur() {
 	kayitli := uyariKayitli()
 	degisti := false
 	for _, d := range claudeDizinleri() {
-		if listedeVar(kayitli, d) {
-			continue
-		}
 		if err := uyariKurDizin(d); err != nil {
 			logYaz("limit uyarısı kancası kurulamadı (%s): %v", filepath.Base(d), err)
 			continue
 		}
-		logYaz("limit uyarısı kancası kuruldu: %s", filepath.Base(d))
-		kayitli = append(kayitli, d)
-		degisti = true
+		if !listedeVar(kayitli, d) {
+			logYaz("limit uyarısı kancası kuruldu: %s", filepath.Base(d))
+			kayitli = append(kayitli, d)
+			degisti = true
+		}
 	}
 	if degisti {
 		ham := ayarHam()

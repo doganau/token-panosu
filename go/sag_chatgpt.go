@@ -44,24 +44,48 @@ func codexModelAd(ham string) string {
 	return m
 }
 
-// codexAuthBilgisiOku: ~/.codex/auth.json dosyasından yalnızca hesap kimliğini (account_id) ve OpenID Connect
-// id_token gövdesindeki düz e-posta bilgisini bellekte çözer; access_token, refresh_token veya API anahtarlarını
-// kesinlikle okumaz, saklamaz ve dışarı çıkarmaz.
-func codexAuthBilgisiOku() (string, string) {
+// codexAuthBilgisiZamanliOku: ~/.codex/auth.json (veya en güncel Codex auth.json) dosyasından yalnızca hesap kimliğini
+// (account_id), OpenID Connect id_token gövdesindeki düz e-posta bilgisini ve dosya değişim zamanını çözer;
+// access_token, refresh_token veya API anahtarlarını kesinlikle okumaz, saklamaz ve dışarı çıkarmaz.
+func codexAuthBilgisiZamanliOku() (string, string, int64) {
 	ev := evDizini()
 	adaylar := []string{}
-	if testModu {
-		adaylar = append(adaylar, filepath.Join(dizin, "codex_auth.json"))
-	}
-	if ch := os.Getenv("CODEX_HOME"); ch != "" {
-		adaylar = append(adaylar, filepath.Join(genislet(ch), "auth.json"))
-	}
-	adaylar = append(adaylar, filepath.Join(ev, ".codex", "auth.json"))
-
-	for _, yol := range adaylar {
-		if !yerelYolMu(yol) {
-			continue
+	gorulen := map[string]bool{}
+	ekle := func(y string) {
+		if y == "" || !yerelYolMu(y) {
+			return
 		}
+		g := gercekYol(y)
+		if gorulen[g] {
+			return
+		}
+		gorulen[g] = true
+		adaylar = append(adaylar, y)
+	}
+	if testModu {
+		ekle(filepath.Join(dizin, "codex_auth.json"))
+	}
+	if ch := strings.TrimSpace(os.Getenv("CODEX_HOME")); ch != "" {
+		ekle(filepath.Join(genislet(ch), "auth.json"))
+	}
+	if ev != "" {
+		ekle(filepath.Join(ev, ".codex", "auth.json"))
+		if yerelYolMu(ev) {
+			esler, _ := filepath.Glob(filepath.Join(ev, ".codex*"))
+			for _, d := range esler {
+				if klasorMu(d) {
+					ekle(filepath.Join(d, "auth.json"))
+				}
+			}
+		}
+	}
+	for _, we := range wslEvDizinleri() {
+		ekle(filepath.Join(we, ".codex", "auth.json"))
+	}
+
+	var enIyiHesap, enIyiEposta string
+	var enIyiMt int64
+	for _, yol := range adaylar {
 		st, err := os.Stat(yol)
 		if err != nil || !st.Mode().IsRegular() || st.Size() <= 2 || st.Size() > 1<<20 {
 			continue
@@ -104,11 +128,19 @@ func codexAuthBilgisiOku() (string, string) {
 				}
 			}
 		}
-		if hesap != "" || eposta != "" {
-			return hesap, eposta
+		mt := st.ModTime().UnixNano()
+		if (hesap != "" || eposta != "") && mt >= enIyiMt {
+			enIyiHesap = hesap
+			enIyiEposta = eposta
+			enIyiMt = mt
 		}
 	}
-	return "", ""
+	return enIyiHesap, enIyiEposta, enIyiMt
+}
+
+func codexAuthBilgisiOku() (string, string) {
+	h, ep, _ := codexAuthBilgisiZamanliOku()
+	return h, ep
 }
 
 func codexHesapOku() string {
@@ -180,6 +212,10 @@ func codexKokleri() []string {
 	}
 	ekle(filepath.Join(ev, ".codex", "sessions"))
 	ekle(filepath.Join(ev, ".codex", "archived_sessions"))
+	for _, we := range wslEvDizinleri() {
+		ekle(filepath.Join(we, ".codex", "sessions"))
+		ekle(filepath.Join(we, ".codex", "archived_sessions"))
+	}
 	return liste
 }
 
@@ -421,7 +457,7 @@ func chatgptOrtamKontrol(ekBulgu func(kod, seviye, metin string)) {
 	if ch := strings.TrimSpace(os.Getenv("CODEX_HOME")); ch != "" {
 		chGen := genislet(ch)
 		codexYollar = append(codexYollar, chGen, filepath.Join(chGen, "sessions"), filepath.Join(chGen, "archived_sessions"))
-		if gercekYol(chGen) != gercekYol(filepath.Join(ev, ".codex")) {
+		if !yolEsitMi(chGen, filepath.Join(ev, ".codex")) {
 			ekBulgu("config_dir_chatgpt", "d", "CODEX_HOME ayarlı: ChatGPT/Codex kayıtları farklı bir klasörde (o da sayılıyor)")
 		}
 	}
@@ -444,7 +480,7 @@ func chatgptOrtamKontrol(ekBulgu func(kod, seviye, metin string)) {
 	}
 }
 
-func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosyaKaydi, s *digerSonuc, ekBulgu func(kod, seviye, metin string)) []*digerDosyaKaydi {
+func chatgptTopla(simdi, sinir int64, onceki map[string]*digerDosyaKaydi, korunanOnceki []*digerDosyaKaydi, yeniDosyalar map[string]*digerDosyaKaydi, s *digerSonuc, ekBulgu func(kod, seviye, metin string)) ([]*digerDosyaKaydi, []*digerDosyaKaydi) {
 	chatgptOrtamKontrol(ekBulgu)
 
 	var codexDosyalar []*digerDosyaKaydi
@@ -453,6 +489,7 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 	var enYeniCodexHesap string
 	var engelChatgpt bool
 	kuculenCodex := map[*digerDosyaKaydi]bool{}
+	geriAlinanCodex := map[*digerDosyaKaydi]bool{}
 
 	for _, kok := range codexKokleri() {
 		if !yerelYolMu(kok) {
@@ -487,9 +524,6 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 				enYeniCodexMt = mtNano
 				enYeniCodexYol = yol
 			}
-			if float64(mtNano)/1e9 < float64(sinir) {
-				return nil
-			}
 			if _, var_ := yeniDosyalar[yol]; var_ {
 				return nil
 			}
@@ -502,11 +536,21 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 					}
 				}
 			}
+			var mtimeGeriAlindi bool
+			if float64(mtNano)/1e9 < float64(sinir) {
+				if eski == nil || eskiTok == 0 {
+					return nil
+				}
+				if mtNano < eski.Mtime-60*1e9 {
+					mtimeGeriAlindi = true
+				}
+			}
 			d, okundu := codexDosyaOku(yol, st, eski)
 			if d == nil {
 				return nil
 			}
 			if okundu {
+				d.Goruldu = simdi
 				s.okunan++
 			}
 			var yeniTok int64
@@ -515,8 +559,11 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 					yeniTok += k.In + k.Out + k.W5 + k.Cr
 				}
 			}
-			if eskiTok-yeniTok >= 1000 {
+			if eskiTok-yeniTok >= 25_000 {
 				kuculenCodex[d] = true
+			}
+			if mtimeGeriAlindi {
+				geriAlinanCodex[d] = true
 			}
 			yeniDosyalar[yol] = d
 			codexDosyalar = append(codexDosyalar, d)
@@ -526,11 +573,16 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 			return nil
 		})
 	}
-	if enYeniCodexHesap == "" && enYeniCodexYol != "" {
+	var enYeniCodexHesapMt int64
+	if enYeniCodexHesap != "" {
+		enYeniCodexHesapMt = enYeniCodexMt
+	} else if enYeniCodexYol != "" {
 		if d, var_ := yeniDosyalar[enYeniCodexYol]; var_ && d.HesapHam != "" {
 			enYeniCodexHesap = d.HesapHam
-		} else {
-			enYeniCodexHesap = codexIlkMetaOku(enYeniCodexYol)
+			enYeniCodexHesapMt = enYeniCodexMt
+		} else if h := codexIlkMetaOku(enYeniCodexYol); h != "" {
+			enYeniCodexHesap = h
+			enYeniCodexHesapMt = enYeniCodexMt
 		}
 	}
 	if enYeniCodexHesap == "" && len(codexDosyalar) > 0 {
@@ -539,13 +591,14 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 		for _, d := range sirali {
 			if d.HesapHam != "" {
 				enYeniCodexHesap = d.HesapHam
+				enYeniCodexHesapMt = d.Mtime
 				break
 			}
 		}
 	}
 
-	codexAuthHesap, codexAuthEposta := codexAuthBilgisiOku()
-	if enYeniCodexHesap == "" && codexAuthHesap != "" {
+	codexAuthHesap, codexAuthEposta, codexAuthMt := codexAuthBilgisiZamanliOku()
+	if codexAuthHesap != "" && (enYeniCodexHesap == "" || codexAuthMt > enYeniCodexHesapMt) {
 		enYeniCodexHesap = codexAuthHesap
 	}
 
@@ -556,6 +609,8 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 		}
 	}
 
+	sonGonderim := sonBasari()
+	korunanSonuc := digerKorunanBuda(korunanOnceki, sagChatgptAd, simdi, sinir, sonGonderim, aktifSidler)
 	var silinenChatgpt int64
 	yediGunOnce := simdi - 7*86400
 	for yol, eskiD := range onceki {
@@ -571,10 +626,28 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 		if enYeniCodexHesap != "" && eskiD.HesapHam != "" && !strings.EqualFold(eskiD.HesapHam, enYeniCodexHesap) {
 			continue
 		}
+		// Sunucuya zaten gönderilmiş bir oturum dosyasının sonradan silinmesi kota gizlemez (usage_h kalıcı tutar).
+		if dosyaGonderildiMi(eskiD.Goruldu, eskiD.Mtime, sonGonderim) {
+			continue
+		}
+		var kurtarilan []digerKayit
 		for _, k := range eskiD.Kayitlar {
-			if k.T >= yediGunOnce {
+			if k.T >= sinir {
+				kurtarilan = append(kurtarilan, k)
+			}
+			if k.T >= yediGunOnce && (sonGonderim <= 0 || k.T > sonGonderim) {
 				silinenChatgpt += k.In + k.Out + k.W5 + k.Cr
 			}
+		}
+		if sonGonderim > 0 && len(kurtarilan) > 0 {
+			korunanSonuc = append(korunanSonuc, &digerDosyaKaydi{
+				Saglayici: sagChatgptAd,
+				Mtime:     eskiD.Mtime,
+				Goruldu:   simdi,
+				Sid:       eskiD.Sid,
+				HesapHam:  eskiD.HesapHam,
+				Kayitlar:  kurtarilan,
+			})
 		}
 	}
 
@@ -582,8 +655,8 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 	var codexLimitT int64
 	var codexLimitR map[string]string
 	var codexResetT, codexHaftaReset int64
-	var kuculenChatgpt bool
-	var gelecekChatgpt, editliChatgpt, buyukChatgpt int
+	var kuculenChatgpt, geriAlinanChatgpt bool
+	var gelecekSupheliChatgpt, gelecekDikkatChatgpt, editliChatgpt, buyukChatgpt int
 
 	for _, d := range codexDosyalar {
 		// Aynı bilgisayarda farklı bir hesapla açılmış eski Codex oturumu varsa aktif hesaba karışmasın
@@ -593,10 +666,15 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 		if kuculenCodex[d] {
 			kuculenChatgpt = true
 		}
+		if geriAlinanCodex[d] {
+			geriAlinanChatgpt = true
+		}
 		mtSn := float64(d.Mtime) / 1e9
 		for _, k := range d.Kayitlar {
-			if k.T > simdi+300 {
-				gelecekChatgpt++
+			if k.T > simdi+3600 {
+				gelecekSupheliChatgpt++
+			} else if k.T > simdi+300 {
+				gelecekDikkatChatgpt++
 			}
 			if k.T >= sinir && float64(k.T) > mtSn+3600 {
 				editliChatgpt++
@@ -627,13 +705,17 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 		ekBulgu("kuculen_chatgpt", "s", "ChatGPT/Codex oturum kayıt dosyasındaki geçmiş token kayıtları azaltılmış ya da kırpılmış")
 	}
 	if silinenChatgpt >= 25_000 {
-		ekBulgu("silinen_chatgpt", "s", fmt.Sprintf("Son 7 güne ait silinmiş ChatGPT/Codex oturum dosyalarında %d bin token tespit edildi", silinenChatgpt/1000))
+		ekBulgu("silinen_chatgpt", "s", fmt.Sprintf("Son 7 güne ait henüz gönderilmeden silinmiş ChatGPT/Codex oturumlarında %d bin token tespit edildi", silinenChatgpt/1000))
 	}
-	if gelecekChatgpt > 0 {
-		ekBulgu("gelecek_chatgpt", "s", fmt.Sprintf("%d ChatGPT/Codex kaydı gelecek tarihli: saat ya da kayıt dosyası oynanmış olabilir", gelecekChatgpt))
+	if gelecekSupheliChatgpt > 0 {
+		ekBulgu("gelecek_chatgpt", "s", fmt.Sprintf("%d ChatGPT/Codex kaydı 1 saatten fazla gelecek tarihli: saat ya da kayıt dosyası oynanmış olabilir", gelecekSupheliChatgpt))
+	} else if gelecekDikkatChatgpt > 0 {
+		ekBulgu("gelecek_chatgpt", "d", fmt.Sprintf("%d ChatGPT/Codex kaydı birkaç dakika ileri tarihli (sistem saati farkı olabilir)", gelecekDikkatChatgpt))
 	}
-	if editliChatgpt > 0 {
-		ekBulgu("editli_chatgpt", "s", fmt.Sprintf("%d ChatGPT/Codex kaydının tarihi dosya değişim zamanından sonra: sonradan düzenlenmiş olabilir", editliChatgpt))
+	if geriAlinanChatgpt {
+		ekBulgu("editli_chatgpt", "s", "ChatGPT/Codex oturum dosyasının değişim zamanı geri alınmış: kullanım gizleniyor olabilir")
+	} else if editliChatgpt > 0 {
+		ekBulgu("editli_chatgpt", "d", fmt.Sprintf("%d ChatGPT/Codex kaydının tarihi dosya değişim zamanından sonra", editliChatgpt))
 	}
 	if buyukChatgpt > 0 {
 		ekBulgu("buyuk_chatgpt", "s", fmt.Sprintf("%d ChatGPT/Codex kaydında imkânsız derecede büyük token değeri var", buyukChatgpt))
@@ -658,5 +740,5 @@ func chatgptTopla(simdi, sinir int64, onceki, yeniDosyalar map[string]*digerDosy
 		}
 	}
 
-	return suzulen
+	return suzulen, korunanSonuc
 }

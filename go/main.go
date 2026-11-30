@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	Surum    = 41 // yeni sürüm yayınlanınca artırılır; imzalı güncelleme ve ikili mührü bunu kullanır
+	Surum    = 48 // yeni sürüm yayınlanınca artırılır; imzalı güncelleme ve ikili mührü bunu kullanır
 	Protokol = 2  // sunucu ile veri biçimi
 
 	yukEsigi      = 1.5               // 1 dk yük / çekirdek: üstündeyse (işlemci çok meşgul) otomatik çalıştırma o turu atlar
@@ -125,13 +125,41 @@ func ayarYaz(a Ayar) error {
 	return dosyaYaz(ayarYolu(), b, 0o600)
 }
 
-// Atomik yazma: geçici dosya + yeniden adlandırma
+// Atomik yazma: rastgele adlandırılmış geçici dosya + izin + yeniden adlandırma
 func dosyaYaz(yol string, veri []byte, izin os.FileMode) error {
-	gec := yol + ".yeni"
-	if err := os.WriteFile(gec, veri, izin); err != nil {
+	ust := filepath.Dir(yol)
+	if err := os.MkdirAll(ust, 0o700); err != nil {
 		return err
 	}
-	return os.Rename(gec, yol)
+	f, err := os.CreateTemp(ust, ".gecici-*")
+	if err != nil {
+		return err
+	}
+	gec := f.Name()
+	temizle := true
+	defer func() {
+		if temizle {
+			_ = os.Remove(gec)
+		}
+	}()
+	if _, err := f.Write(veri); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		if err := f.Chmod(izin); err != nil {
+			_ = f.Close()
+			return err
+		}
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(gec, yol); err != nil {
+		return err
+	}
+	temizle = false
+	return nil
 }
 
 func logYaz(format string, a ...any) {
@@ -199,6 +227,14 @@ const yardimMetni = `Token Panosu gönderici
 
 func main() {
 	if len(os.Args) > 1 {
+		if os.Args[1] == uyariGosterAnahtar {
+			hedef := ""
+			if len(os.Args) > 2 {
+				hedef = os.Args[2]
+			}
+			uyariGoster(hedef)
+			os.Exit(0)
+		}
 		if (sagClaudeEtkin && claudeOzelAltKomut(os.Args[1])) || (sagGeminiEtkin && geminiOzelAltKomut(os.Args[1])) {
 			os.Exit(0)
 		}
@@ -274,8 +310,11 @@ func adresGecerli(u string) bool {
 	if p.Scheme == "https" {
 		return true
 	}
+	if muhurEtkin() {
+		return false
+	}
 	h := p.Hostname()
-	return p.Scheme == "http" && (h == "localhost" || h == "127.0.0.1") // yalnızca yerel deneme sunucusu
+	return p.Scheme == "http" && (h == "localhost" || h == "127.0.0.1") // yalnızca mühürsüz yerel deneme sunucusu
 }
 
 func rastgeleHex(n int) string {
@@ -342,6 +381,7 @@ func kurKomutu(b bayraklar) error {
 	}
 	hedefP := paketTemizle(yeniAyar.HedefPaket)
 	if sagClaudeEtkin && (hedefP == "" || strings.Contains(hedefP, "c")) {
+		durumSatiriKur()
 		uyariKur()
 	}
 	if sagGeminiEtkin && (hedefP == "" || strings.Contains(hedefP, "m")) {
@@ -472,11 +512,17 @@ func gonder() (bool, int) {
 	simdi := time.Now().Unix()
 	hedefP := paketTemizle(a.HedefPaket)
 	if sagClaudeEtkin {
-		durumSatiriKaldir()
 		if hedefP == "" || strings.Contains(hedefP, "c") {
+			durumSatiriKur()
 			uyariKur()
 		} else {
+			durumSatiriKaldir()
 			uyariKaldir()
+			_ = os.Remove(onbellekYolu())
+			_ = os.Remove(sonLimitYolu())
+			if ld := limitDurumYolu(); ld != "" {
+				_ = os.Remove(ld)
+			}
 		}
 	}
 	if sagGeminiEtkin {
@@ -493,10 +539,15 @@ func gonder() (bool, int) {
 		return false, 0
 	}
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	imza := imzaHMAC(gizli, a.Cihaz, ts, govde)
+	if imza == "" {
+		logYaz("HATA: cihaz gizli anahtarı geçersiz")
+		return false, 0
+	}
 	basliklar := map[string]string{
 		"x-device":    a.Cihaz,
 		"x-timestamp": ts,
-		"x-signature": imzaHMAC(gizli, a.Cihaz, ts, govde),
+		"x-signature": imza,
 	}
 	for k, v := range muhurBasliklari(a.Cihaz, gizli, ts, govde) {
 		basliklar[k] = v
@@ -511,8 +562,10 @@ func gonder() (bool, int) {
 		return false, 0
 	}
 	_ = os.WriteFile(sonYolu(), []byte(strconv.FormatInt(simdi, 10)), 0o600)
-	if s.limitT > 0 {
-		_ = os.WriteFile(sonLimitYolu(), []byte(strconv.FormatInt(s.limitT, 10)), 0o600)
+	if s.limitOzet != "" {
+		sonLimitKaydet(s.limitOzet)
+	} else if s.limitT > 0 {
+		sonLimitKaydet(strconv.FormatInt(s.limitT, 10))
 	}
 	for k, lt := range s.limitSaglayici {
 		if lt > 0 {
@@ -540,9 +593,7 @@ func gonder() (bool, int) {
 	if yanit.Esik != nil {
 		esikleriKaydet(yanit.Esik)
 	}
-	if sagClaudeEtkin {
-		asimIsle(yanit.Asim, simdi)
-	}
+	asimIsle(yanit.Asim, simdi, s.saglayiciToken)
 	ek := ""
 	if len(s.bulgular) > 0 {
 		kodlar := make([]string, len(s.bulgular))
@@ -560,10 +611,35 @@ func gonder() (bool, int) {
 
 func govdeHazirla(simdi int64) ([]byte, sonuc, error) {
 	s := topla(simdi)
+	s.saglayiciToken = map[string]int64{}
+	var claudeTop int64
+	for _, r := range s.satirlar {
+		claudeTop += r.Input + r.Output + r.Cw5m + r.Cw1h + r.Cr
+	}
+	if claudeTop > 0 {
+		s.saglayiciToken["claude"] = claudeTop
+	}
 	ekBas := time.Now()
 	ek := toplaDiger(simdi)
+	for k, v := range ek.saglayiciToken {
+		if v > 0 {
+			s.saglayiciToken[k] += v
+		}
+	}
 	s.sure += time.Since(ekBas)
 	s.okunan += ek.okunan
+	for _, ob := range ortamButunlukBulgular() {
+		mevcut := false
+		for _, mb := range s.bulgular {
+			if mb.K == ob.K {
+				mevcut = true
+				break
+			}
+		}
+		if !mevcut {
+			s.bulgular = append(s.bulgular, ob)
+		}
+	}
 	for _, eb := range ek.bulgular {
 		mevcut := false
 		for _, mb := range s.bulgular {
@@ -610,6 +686,21 @@ func govdeHazirla(simdi int64) ([]byte, sonuc, error) {
 		"c":    s.bulgular,
 		"o":    sistemAdi(),
 	}
+	var oy []string
+	if s.onbellekYeni && etkinPaketteVar('c') {
+		oy = append(oy, "claude")
+	}
+	if ek.onbellekYeni {
+		if etkinPaketteVar('g') {
+			oy = append(oy, "chatgpt")
+		}
+		if etkinPaketteVar('m') {
+			oy = append(oy, "gemini")
+		}
+	}
+	if len(oy) > 0 {
+		alanlar["oy"] = oy
+	}
 	if len(ek.hesaplar) > 0 {
 		alanlar["hesap"] = ek.hesaplar
 	}
@@ -625,10 +716,11 @@ func govdeHazirla(simdi int64) ([]byte, sonuc, error) {
 	if n, ok := sonBildirim(); ok {
 		alanlar["bs"] = n // gösterilen son bildirim kimliği
 	}
-	if sagClaudeEtkin {
-		if l, ok := limitBirlesik(simdi); ok && l.T > sonLimitT() {
+	if etkinPaketteVar('c') {
+		if l, ok := limitBirlesik(simdi); ok && sonLimitDegistiMi(l) {
 			alanlar["l"] = l // yeni limit bilgisi varsa: {"t": unix, "r": {düz harita}}
 			s.limitT = l.T
+			s.limitOzet = limitOzetHesapla(l)
 		}
 	}
 	if len(ek.limitler) > 0 {

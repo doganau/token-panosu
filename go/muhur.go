@@ -161,13 +161,25 @@ func ortamButunlukBulgular() []Bulgu {
 			break
 		}
 	}
-	if u, err := user.Current(); err == nil && u != nil && u.HomeDir != "" {
-		ortamEv := os.Getenv("HOME")
-		if runtime.GOOS == "windows" {
-			ortamEv = os.Getenv("USERPROFILE")
-		}
-		if ortamEv != "" && gercekYol(ortamEv) != gercekYol(u.HomeDir) {
-			ekle("sahte_ev", "Kullanıcı ev dizini (HOME) gerçek hesaptan farklı bir klasöre yönlendirilmiş: kayıtlar gizleniyor olabilir")
+	if muhurEtkin() {
+		if u, err := user.Current(); err == nil && u != nil && u.HomeDir != "" {
+			ortamEv := os.Getenv("HOME")
+			if runtime.GOOS == "windows" {
+				ortamEv = os.Getenv("USERPROFILE")
+			}
+			if ortamEv != "" && !yolEsitMi(ortamEv, u.HomeDir) {
+				sudoEslesme := false
+				if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+					if suAd := strings.TrimSpace(os.Getenv("SUDO_USER")); suAd != "" {
+						if su, errS := user.Lookup(suAd); errS == nil && su != nil && su.HomeDir != "" && yolEsitMi(ortamEv, su.HomeDir) {
+							sudoEslesme = true
+						}
+					}
+				}
+				if !sudoEslesme {
+					ekle("sahte_ev", "Kullanıcı ev dizini (HOME) gerçek hesaptan farklı bir klasöre yönlendirilmiş: kayıtlar gizleniyor olabilir")
+				}
+			}
 		}
 	}
 	return sonuc

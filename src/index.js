@@ -12,7 +12,7 @@
 //  - Veriler saatlik (UTC saat başı, epoch saniye) saklanır.
 //  - Hafta Cumartesi 09:00 Türkiye (UTC+3) = Cumartesi 06:00 UTC başlar; günler 09:00 -> 09:00.
 import APP from "./app.html";
-import { satirOf, yeniSatirMi, etkinHafta, etkin5, pencereAnahtari, SAAT } from "./limit.mjs";
+import { satirOf, satirKaynak, yeniSatirMi, etkinHafta, etkin5, pencereAnahtari, dilimBirlestir, kotaPaylastir, APP_ONCELIK_SN, SAAT } from "./limit.mjs";
 import { YERLESIK, birlestir, fiyatBul, kayitBul, eslesenModelBul, fiyatlariIndir, esikler, tabanAd, saglayiciOf, gemini3pModelMi } from "./fiyat.mjs";
 import KUR_SH from "../istemci/kur.sh";
 import KUR_PS1 from "../istemci/kur.ps1";
@@ -92,24 +92,33 @@ const epostaTemizle = (v) => {
 };
 
 // İlk istekte eksik tablo/görünüm varsa idempotent olarak oluşturur (sıfır adımlı D1 kurulumu).
-let sonEnvDb = null;
+let sonDbKimlik = null;
 let semaSoz = null;
+const sonDilimTemizlikSaat = new Map();
+function dbKimlikOf(env) {
+  if (!env || !env.DB) return "yok";
+  return env.DB.__testKimlik || env.DB.sqlite || "prod-d1";
+}
 function semaHazirla(env) {
-  if (env && env.DB && env.DB !== sonEnvDb) {
-    sonEnvDb = env.DB;
+  const kimlik = dbKimlikOf(env);
+  if (kimlik !== sonDbKimlik) {
+    sonDbKimlik = kimlik;
     semaSoz = null;
     ayarBellek = null;
     ayarYuklendiAt = 0;
+    ayarSurum = 0;
     fiyatYuklendi = 0;
     fiyatGuncellendi = 0;
     FIYAT_TABAN = YERLESIK;
     FIYAT = YERLESIK;
     kullaniciOnbellek.clear();
+    sonDilimTemizlikSaat.clear();
+    edgeYazilanUrller.clear();
     okumaOnbellekTemizle(true);
   }
   if (semaSoz) return semaSoz;
   const ifadeler = [
-    `CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, label TEXT NOT NULL, secret TEXT NOT NULL, created_at INTEGER NOT NULL, last_ts INTEGER NOT NULL DEFAULT 0, last_seen INTEGER NOT NULL DEFAULT 0, client_ver INTEGER NOT NULL DEFAULT 0, flags TEXT NOT NULL DEFAULT '[]', srv_flags TEXT NOT NULL DEFAULT '[]', os TEXT NOT NULL DEFAULT '', limit_sorgu INTEGER NOT NULL DEFAULT 0, uye_id TEXT NOT NULL DEFAULT '', bildirim_son INTEGER NOT NULL DEFAULT 0, hesaplar TEXT NOT NULL DEFAULT '{}', hesap_eposta TEXT NOT NULL DEFAULT '{}', izinli_saglayici TEXT NOT NULL DEFAULT '', calisan_paket TEXT NOT NULL DEFAULT '')`,
+    `CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, label TEXT NOT NULL, secret TEXT NOT NULL, created_at INTEGER NOT NULL, last_ts INTEGER NOT NULL DEFAULT 0, last_seen INTEGER NOT NULL DEFAULT 0, client_ver INTEGER NOT NULL DEFAULT 0, flags TEXT NOT NULL DEFAULT '[]', srv_flags TEXT NOT NULL DEFAULT '[]', os TEXT NOT NULL DEFAULT '', limit_sorgu INTEGER NOT NULL DEFAULT 0, uye_id TEXT NOT NULL DEFAULT '', bildirim_son INTEGER NOT NULL DEFAULT 0, hesaplar TEXT NOT NULL DEFAULT '{}', hesap_eposta TEXT NOT NULL DEFAULT '{}', hesap_gecis TEXT NOT NULL DEFAULT '{}', izinli_saglayici TEXT NOT NULL DEFAULT '', calisan_paket TEXT NOT NULL DEFAULT '', bildirim_mod TEXT NOT NULL DEFAULT 'kullandikca')`,
     `CREATE TABLE IF NOT EXISTS haric (device_id TEXT NOT NULL, sid TEXT NOT NULL, added_at INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '', PRIMARY KEY (device_id, sid))`,
     `CREATE TABLE IF NOT EXISTS limit_log (week INTEGER PRIMARY KEY, pct REAL NOT NULL, set_at INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS limit_okuma (id INTEGER PRIMARY KEY CHECK (id = 1), okundu_at INTEGER NOT NULL, device_id TEXT NOT NULL, ham TEXT NOT NULL)`,
@@ -120,8 +129,11 @@ function semaHazirla(env) {
     `CREATE TABLE IF NOT EXISTS pair_codes (code TEXT PRIMARY KEY, label TEXT NOT NULL, expires_at INTEGER NOT NULL, uye_id TEXT NOT NULL DEFAULT '', izinli_saglayici TEXT NOT NULL DEFAULT '', used_at INTEGER NOT NULL DEFAULT 0)`,
     `CREATE TABLE IF NOT EXISTS usage_5m (device_id TEXT NOT NULL, bucket INTEGER NOT NULL, model TEXT NOT NULL, sid TEXT NOT NULL DEFAULT '', input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, cw5m INTEGER NOT NULL DEFAULT 0, cw1h INTEGER NOT NULL DEFAULT 0, cr INTEGER NOT NULL DEFAULT 0, messages INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (device_id, bucket, model, sid))`,
     `CREATE TABLE IF NOT EXISTS usage_h (device_id TEXT NOT NULL, hour INTEGER NOT NULL, model TEXT NOT NULL, sid TEXT NOT NULL DEFAULT '', input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, cw5m INTEGER NOT NULL DEFAULT 0, cw1h INTEGER NOT NULL DEFAULT 0, cr INTEGER NOT NULL DEFAULT 0, messages INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (device_id, hour, model, sid))`,
+    `CREATE INDEX IF NOT EXISTS devices_uye ON devices(uye_id)`,
     `CREATE INDEX IF NOT EXISTS usage_5m_bucket ON usage_5m(bucket)`,
     `CREATE INDEX IF NOT EXISTS usage_h_hour ON usage_h(hour)`,
+    `CREATE INDEX IF NOT EXISTS usage_h_model_hour ON usage_h(model, hour)`,
+    `CREATE INDEX IF NOT EXISTS usage_h_manuel ON usage_h(hour DESC) WHERE sid LIKE 'manuel:%'`,
     `CREATE VIEW IF NOT EXISTS usage5_v AS SELECT u.* FROM usage_5m u WHERE NOT EXISTS (SELECT 1 FROM haric x WHERE x.device_id = u.device_id AND x.sid = u.sid)`,
     `CREATE VIEW IF NOT EXISTS usage_v AS SELECT u.* FROM usage_h u WHERE NOT EXISTS (SELECT 1 FROM haric x WHERE x.device_id = u.device_id AND x.sid = u.sid)`,
     `CREATE TABLE IF NOT EXISTS uyeler (id TEXT PRIMARY KEY, ad TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL)`,
@@ -133,23 +145,32 @@ function semaHazirla(env) {
     `CREATE TABLE IF NOT EXISTS saglayici_limit_log (saglayici TEXT NOT NULL, week INTEGER NOT NULL, pct REAL NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (saglayici, week))`,
     `CREATE TABLE IF NOT EXISTS sistem_ayar (id INTEGER PRIMARY KEY CHECK (id = 1), veri TEXT NOT NULL, guncellendi INTEGER NOT NULL DEFAULT 0)`,
     `CREATE TABLE IF NOT EXISTS kullanicilar (id TEXT PRIMARY KEY, kullanici_adi TEXT NOT NULL UNIQUE, ad TEXT NOT NULL DEFAULT '', rol TEXT NOT NULL DEFAULT 'uye', sifre TEXT NOT NULL DEFAULT '', uye_id TEXT NOT NULL DEFAULT '', durum TEXT NOT NULL DEFAULT 'davetli', oturum_surum INTEGER NOT NULL DEFAULT 1, olusturuldu INTEGER NOT NULL, son_giris INTEGER NOT NULL DEFAULT 0)`,
+    `CREATE INDEX IF NOT EXISTS kullanicilar_uye ON kullanicilar(uye_id)`,
     `CREATE TABLE IF NOT EXISTS kullanici_ofis (kullanici_id TEXT NOT NULL, saglayici TEXT NOT NULL, rol TEXT NOT NULL DEFAULT 'uye', PRIMARY KEY (kullanici_id, saglayici))`,
     `CREATE TABLE IF NOT EXISTS hesap_token (ozet TEXT PRIMARY KEY, kullanici_id TEXT NOT NULL, tur TEXT NOT NULL, son INTEGER NOT NULL, olusturuldu INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS oto_hafta_sifirlama (saglayici TEXT PRIMARY KEY, reset_at INTEGER NOT NULL, okundu_at INTEGER NOT NULL, cihaz_id TEXT NOT NULL DEFAULT '')`,
   ];
-  semaSoz = env.DB.batch(ifadeler.map((s) => env.DB.prepare(s)))
-    .then(() => Promise.all([
+  semaSoz = (async () => {
+    const [hazirIdx, hazirKolon] = await Promise.all([
+      env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'usage_h_manuel' LIMIT 1").first(),
+      env.DB.prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name = 'bildirim_mod' LIMIT 1").first().catch(() => null),
+    ]);
+    if (hazirIdx && hazirKolon) return;
+    await env.DB.batch(ifadeler.map((s) => env.DB.prepare(s)));
+    await Promise.all([
       env.DB.prepare("ALTER TABLE devices ADD COLUMN hesap_eposta TEXT NOT NULL DEFAULT '{}'").run().catch(() => {}),
+      env.DB.prepare("ALTER TABLE devices ADD COLUMN hesap_gecis TEXT NOT NULL DEFAULT '{}'").run().catch(() => {}),
       env.DB.prepare("ALTER TABLE devices ADD COLUMN izinli_saglayici TEXT NOT NULL DEFAULT ''").run().catch(() => {}),
       env.DB.prepare("ALTER TABLE devices ADD COLUMN calisan_paket TEXT NOT NULL DEFAULT ''").run().catch(() => {}),
+      env.DB.prepare("ALTER TABLE devices ADD COLUMN bildirim_mod TEXT NOT NULL DEFAULT 'kullandikca'").run().catch(() => {}),
       env.DB.prepare("ALTER TABLE pair_codes ADD COLUMN izinli_saglayici TEXT NOT NULL DEFAULT ''").run().catch(() => {}),
       env.DB.prepare("ALTER TABLE pair_codes ADD COLUMN used_at INTEGER NOT NULL DEFAULT 0").run().catch(() => {}),
       env.DB.prepare("ALTER TABLE hesap_kilit ADD COLUMN eposta TEXT NOT NULL DEFAULT ''").run().catch(() => {}),
-    ]))
-    .catch((e) => {
-      semaSoz = null;
-      throw e;
-    });
+    ]);
+  })().catch((e) => {
+    semaSoz = null;
+    throw e;
+  });
   return semaSoz;
 }
 
@@ -184,7 +205,96 @@ const VARSAYILAN_AYAR = {
   // Ofis (sağlayıcı) başına ayrı ayarlar: üye listesi (null = otomatik), kota paylaşımı ve ofis simülasyonu.
   // Boş bırakılan alanlar genel değerden gelir.
   saglayiciAyar: { claude: {}, chatgpt: {}, gemini: {} },
+  saglayiciLimitTaban: {},
+  saglayiciKullanimTaban: {},
 };
+
+const GITHUB_INDIR_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^\s"'<>\\]*)?$/;
+const SAGLAYICI_TABAN_ANAHTARLAR = ["claude", "chatgpt", "gemini", "gemini_3p"];
+function saglayiciTabanTemizle(ham, taban) {
+  const baz = taban && typeof taban === "object" && !Array.isArray(taban) ? taban : {};
+  if (ham === undefined) return { ...baz };
+  if (!ham || typeof ham !== "object" || Array.isArray(ham)) return {};
+  const cikti = {};
+  for (const k of SAGLAYICI_TABAN_ANAHTARLAR) {
+    const kaynak = Object.hasOwn(ham, k) ? ham[k] : baz[k];
+    if (!kaynak || typeof kaynak !== "object" || Array.isArray(kaynak)) continue;
+    const ciftler = Object.entries(kaynak)
+      .filter(([wk, t]) => /^\d{8,12}$/.test(wk) && Number.isSafeInteger(t) && t > 0)
+      .sort((a, b) => Number(b[0]) - Number(a[0]))
+      .slice(0, 24);
+    if (ciftler.length) cikti[k] = Object.fromEntries(ciftler);
+  }
+  return cikti;
+}
+function saglayiciTabanOf(ayar, anahtar, wk) {
+  const m = ayar && ayar.saglayiciLimitTaban && ayar.saglayiciLimitTaban[anahtar];
+  const v = m && m[String(wk)];
+  return Number.isSafeInteger(v) && v > 0 ? v : 0;
+}
+function saglayiciKullanimTabanTemizle(ham, taban) {
+  const baz = taban && typeof taban === "object" && !Array.isArray(taban) ? taban : {};
+  if (ham === undefined) return { ...baz };
+  if (!ham || typeof ham !== "object" || Array.isArray(ham)) return {};
+  const cikti = {};
+  for (const s of SAGLAYICILAR) {
+    const v = Object.hasOwn(ham, s) ? ham[s] : baz[s];
+    if (v === 0 || v === null) continue;
+    if (Number.isSafeInteger(v) && v >= 1600000000 && v <= 4100000000) cikti[s] = v;
+  }
+  return cikti;
+}
+function saglayiciKullanimTabanOf(ayar, sgl) {
+  const m = ayar && ayar.saglayiciKullanimTaban;
+  const v = m && m[sgl];
+  return Number.isSafeInteger(v) && v >= 1600000000 ? v : 0;
+}
+function etkinDonemAltSinir(ayar, sgl, start, end) {
+  const kt = saglayiciKullanimTabanOf(ayar, sgl);
+  return kt > start && kt < end ? kt : start;
+}
+function sglEkTaban(ayar, sgl, wk) {
+  const etkinAlt = etkinDonemAltSinir(ayar, sgl, wk, wk + WEEK);
+  return Math.max(saglayiciTabanOf(ayar, sgl, wk), etkinAlt > wk ? etkinAlt : 0);
+}
+// Saatlik ve (varsa) saat-ortası kesim için 5-dakikalık dilimleri birleştirerek dönem kullanım satırlarını süzer.
+function donemSaatlikSuz(hourlyRows, fiveRows, altSn, ustSn, satirOk = null) {
+  const altSaat = Math.floor(altSn / 3600) * 3600;
+  const taban = [];
+  for (const r of hourlyRows || []) {
+    if (r.hour < altSaat || r.hour >= ustSn) continue;
+    if (satirOk && !satirOk(r)) continue;
+    taban.push(r);
+  }
+  if (altSn <= altSaat || !Array.isArray(fiveRows) || !fiveRows.length) return taban;
+  const saatSon = altSaat + 3600;
+  let besIlkSaatVar = false;
+  const besToplam = new Map();
+  for (const r of fiveRows) {
+    if (satirOk && !satirOk(r)) continue;
+    const bSaat = Math.floor(r.bucket / 3600) * 3600;
+    if (bSaat !== altSaat) continue;
+    besIlkSaatVar = true;
+    if (r.bucket < altSn || r.bucket >= saatSon) continue;
+    const k = `${r.device_id}|${r.model}`;
+    let cur = besToplam.get(k);
+    if (!cur) {
+      cur = { device_id: r.device_id, hour: altSaat, model: r.model, input: 0, output: 0, cw5m: 0, cw1h: 0, cr: 0, messages: 0, max_upd: 0 };
+      besToplam.set(k, cur);
+    }
+    cur.input += r.input || 0;
+    cur.output += r.output || 0;
+    cur.cw5m += r.cw5m || 0;
+    cur.cw1h += r.cw1h || 0;
+    cur.cr += r.cr || 0;
+    cur.messages += r.messages || 0;
+    cur.max_upd = Math.max(cur.max_upd, (r.bucket || 0) + 300);
+  }
+  if (!besIlkSaatVar) return taban;
+  const cikti = taban.filter((r) => r.hour !== altSaat || (r.sid && r.sid.startsWith("manuel:")));
+  for (const row of besToplam.values()) cikti.push(row);
+  return cikti;
+}
 
 const OFIS_BOOL = ["aktif", "dayakAktif", "asimBildirimAktif", "geceUykuAktif", "sohbetAktif", "kediAktif"];
 function ofisYamaTemizle(g) {
@@ -336,14 +446,17 @@ function ayarTemizle(ham, taban = VARSAYILAN_AYAR) {
   if (h.github_surum_kontrol === null) githubSurumKontrol = null;
   else if (h.github_surum_kontrol && typeof h.github_surum_kontrol === "object" && !Array.isArray(h.github_surum_kontrol)) {
     const gk = h.github_surum_kontrol;
-    if (Number.isFinite(gk.t) && Number.isFinite(gk.son_surum) && typeof gk.indir_url === "string") {
+    const temizUrl = typeof gk.indir_url === "string" ? gk.indir_url.trim().slice(0, 240) : "";
+    if (Number.isFinite(gk.t) && Number.isFinite(gk.son_surum) && GITHUB_INDIR_URL_RE.test(temizUrl)) {
       githubSurumKontrol = {
         t: Math.floor(gk.t),
         son_surum: Math.floor(gk.son_surum),
-        indir_url: gk.indir_url.slice(0, 240),
+        indir_url: temizUrl,
       };
     }
   }
+  const saglayiciLimitTaban = saglayiciTabanTemizle(h.saglayiciLimitTaban, t.saglayiciLimitTaban);
+  const saglayiciKullanimTaban = saglayiciKullanimTabanTemizle(h.saglayiciKullanimTaban, t.saglayiciKullanimTaban);
 
   const cikti = {
     panoBaslik: h.panoBaslik !== undefined ? temizMetin(h.panoBaslik, 48, "Token Panosu") : t.panoBaslik,
@@ -377,6 +490,8 @@ function ayarTemizle(ham, taban = VARSAYILAN_AYAR) {
       const gelen = h.saglayiciAyar && typeof h.saglayiciAyar === "object" ? h.saglayiciAyar[s] : undefined;
       return [s, gelen === undefined ? { ...taban } : saglayiciYamaUygula(taban, gelen)];
     })),
+    saglayiciLimitTaban,
+    saglayiciKullanimTaban,
   };
   if (githubSurumKontrol) cikti.github_surum_kontrol = githubSurumKontrol;
   return cikti;
@@ -384,15 +499,109 @@ function ayarTemizle(ham, taban = VARSAYILAN_AYAR) {
 
 let ayarBellek = null;
 let ayarYuklendiAt = 0;
+let ayarSurum = 0;
+const EDGE_ONBELLEK_ONEK = "https://onbellek.token-panosu.internal/v4/";
+const edgeYazilanUrller = new Set();
+
+function edgeOnbellekAl() {
+  try {
+    return typeof caches !== "undefined" && caches && caches.default ? caches.default : null;
+  } catch {
+    return null;
+  }
+}
+
+function edgeUrlKur(yol, surum = ayarSurum) {
+  return `${EDGE_ONBELLEK_ONEK}${surum}/${yol}`;
+}
+
+async function edgeJsonOku(yol) {
+  const edge = edgeOnbellekAl();
+  if (!edge) return null;
+  try {
+    const res = await edge.match(new Request(edgeUrlKur(yol), { method: "GET" }));
+    if (!res) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function edgeJsonYaz(yol, veri, ttlSn) {
+  const edge = edgeOnbellekAl();
+  if (!edge) return;
+  try {
+    const url = edgeUrlKur(yol);
+    if (edgeYazilanUrller.size > 96) edgeYazilanUrller.clear();
+    edgeYazilanUrller.add(url);
+    await edge.put(
+      new Request(url, { method: "GET" }),
+      new Response(JSON.stringify(veri), {
+        headers: { "content-type": "application/json", "cache-control": `public, max-age=${ttlSn}` },
+      })
+    );
+  } catch {}
+}
+
+async function edgeYollariSil(yollar) {
+  const edge = edgeOnbellekAl();
+  if (!edge || !yollar || !yollar.length) return;
+  try {
+    await Promise.all(
+      yollar.map((yol) => {
+        const u = edgeUrlKur(yol);
+        edgeYazilanUrller.delete(u);
+        return edge.delete(new Request(u, { method: "GET" })).catch(() => false);
+      })
+    );
+  } catch {}
+}
+
+async function edgeAktifAnahtarlariSil() {
+  const edge = edgeOnbellekAl();
+  const urller = [...edgeYazilanUrller];
+  edgeYazilanUrller.clear();
+  if (!edge || !urller.length) return;
+  try {
+    await Promise.all(urller.map((u) => edge.delete(new Request(u, { method: "GET" })).catch(() => false)));
+  } catch {}
+}
+
+async function edgeHaftaAnahtarlariSil(sistemAyar, otoMap, now) {
+  const hsHarita = haftaSifirlamaHaritasi(sistemAyar, otoMap, now);
+  const yollar = [];
+  for (const s of SAGLAYICILAR) {
+    const cur = weekStartFor(now, hsHarita[s].baz);
+    yollar.push(`hafta/${s}/${cur}`, `limit-analiz/${s}-ana/${cur}`, `limit-analiz/${s}-3p/${cur}`);
+  }
+  const edge = edgeOnbellekAl();
+  const isler = [edgeYollariSil(yollar)];
+  if (edge) {
+    for (const u of [...edgeYazilanUrller]) {
+      if (u.includes("/hafta/") || u.includes("/limit-analiz/")) {
+        edgeYazilanUrller.delete(u);
+        isler.push(edge.delete(new Request(u, { method: "GET" })).catch(() => false));
+      }
+    }
+  }
+  try { await Promise.all(isler); } catch {}
+}
+
 async function ayarYukle(env, zorla = false) {
   const now = Math.floor(Date.now() / 1000);
-  if (!zorla && ayarBellek && now - ayarYuklendiAt < 60) return ayarBellek;
+  if (!zorla && ayarBellek && now - ayarYuklendiAt < 120) return ayarBellek;
   let yuklenen = VARSAYILAN_AYAR;
+  let yeniSurum = 0;
   try {
-    const r = await env.DB.prepare("SELECT veri FROM sistem_ayar WHERE id = 1").first();
-    if (r && r.veri) yuklenen = ayarTemizle(JSON.parse(r.veri), VARSAYILAN_AYAR);
+    const r = await env.DB.prepare("SELECT veri, guncellendi FROM sistem_ayar WHERE id = 1").first();
+    if (r) {
+      if (r.veri) yuklenen = ayarTemizle(JSON.parse(r.veri), VARSAYILAN_AYAR);
+      yeniSurum = Number.isFinite(r.guncellendi) ? r.guncellendi : 0;
+    }
   } catch {}
+  if (yeniSurum !== ayarSurum) okumaOnbellekTemizle(true);
   ayarBellek = yuklenen;
+  ayarSurum = yeniSurum;
   ayarYuklendiAt = now;
   fiyatBirlestirUygula();
   return ayarBellek;
@@ -402,13 +611,28 @@ async function ayarKaydet(env, yama) {
   const mevcut = await ayarYukle(env, true);
   const yeni = ayarTemizle(yama, mevcut);
   const now = Math.floor(Date.now() / 1000);
-  await env.DB.prepare("INSERT INTO sistem_ayar (id, veri, guncellendi) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET veri = excluded.veri, guncellendi = excluded.guncellendi")
-    .bind(JSON.stringify(yeni), now).run();
+  const yeniSurum = Math.max(now, ayarSurum + 1);
+  await edgeAktifAnahtarlariSil();
+  await env.DB.prepare("INSERT INTO sistem_ayar (id, veri, guncellendi) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET veri = excluded.veri, guncellendi = MAX(sistem_ayar.guncellendi + 1, excluded.guncellendi)")
+    .bind(JSON.stringify(yeni), yeniSurum).run();
   ayarBellek = yeni;
+  ayarSurum = yeniSurum;
   ayarYuklendiAt = now;
   okumaOnbellekTemizle(true);
   fiyatBirlestirUygula();
   return yeni;
+}
+
+async function onbellekSurumArttir(env) {
+  if (!ayarBellek) await ayarYukle(env);
+  await edgeAktifAnahtarlariSil();
+  const now = Math.floor(Date.now() / 1000);
+  const yeniSurum = Math.max(now, ayarSurum + 1);
+  await env.DB.prepare(
+    "INSERT INTO sistem_ayar (id, veri, guncellendi) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET guncellendi = MAX(sistem_ayar.guncellendi + 1, excluded.guncellendi)"
+  ).bind(JSON.stringify(ayarBellek || VARSAYILAN_AYAR), yeniSurum).run();
+  ayarSurum = yeniSurum;
+  okumaOnbellekTemizle(true);
 }
 
 // Gruplar için eşit ya da özel ağırlıklı limit payı yüzdeleri (toplamı 100)
@@ -444,7 +668,10 @@ function fiyatBirlestirUygula() {
   const ozel = ayarBellek && ayarBellek.ozelFiyatlar ? ayarBellek.ozelFiyatlar : {};
   const ek = {};
   for (const [m, b] of Object.entries(ozel)) {
-    if (Array.isArray(b) && b.length === 5) ek[m] = { b, ozel: true };
+    if (Array.isArray(b) && b.length === 5) {
+      const tabanU = Object.hasOwn(FIYAT_TABAN, m) && FIYAT_TABAN[m] && FIYAT_TABAN[m].u ? { u: FIYAT_TABAN[m].u } : {};
+      ek[m] = { ...tabanU, b, ozel: true };
+    }
   }
   FIYAT = { ...FIYAT_TABAN, ...ek };
 }
@@ -492,74 +719,226 @@ const costOf = (r, zamanMs) => {
   const [i, o, w5, w1, cr] = fiyatBul(FIYAT, r.model, z);
   return (r.input * i + r.output * o + r.cw5m * w5 + r.cw1h * w1 + r.cr * cr) / 1e6;
 };
-// ---------- limit payı aşımı (sürüm 17+ istemciye uyarı) ----------
-let asimOnbellek = null;
-async function asimTablosu(env, now) {
+// ---------- limit payı aşımı (sürüm 17+ Claude, sürüm 47+ tüm sağlayıcılar + cihaz modu) ----------
+const BILDIRIM_MODLARI = ["kullandikca", "tek", "kapali"];
+function bildirimModTemizle(v) {
+  const s = String(v || "").trim().toLowerCase();
+  return BILDIRIM_MODLARI.includes(s) ? s : "kullandikca";
+}
+// Yeni kullanım/limit verisi bu önbelleği bozmaz (D1 okuma sınırı): aşım bildirimi en çok bu kadar gecikir
+const ASIM_TTL_SN = 900;
+const asimOnbellek = new Map(); // anahtar: asim/<sağlayıcı>/<hafta>/<dönem alt sınırı>
+let asimNesil = 0;
+function asimOnbellekTemizle() {
+  asimNesil++;
+  asimOnbellek.clear();
+}
+// Hesap sürerken önbellek temizlendiyse (yönetici değişikliği) eski tablo saklanmaz
+async function asimSakla(anahtar, m, t, nesil) {
+  if (nesil === asimNesil) {
+    asimOnbellek.set(anahtar, { t, m });
+    await edgeJsonYaz(anahtar, { t, m: [...m.entries()] }, ASIM_TTL_SN);
+  }
+  return m;
+}
+async function asimTablosuSaglayici(env, now, saglayici = "claude") {
+  if (!SAGLAYICILAR.includes(saglayici)) return new Map();
+  const claudeMu = saglayici === "claude";
   const tamAyar = await ayarYukle(env);
-  const sistemAyar = ayarSaglayiciIcin(tamAyar, "claude");
+  const sistemAyar = ayarSaglayiciIcin(tamAyar, saglayici);
   if (sistemAyar.ofis && sistemAyar.ofis.asimBildirimAktif === false) return new Map();
-  if (asimOnbellek && now - asimOnbellek.t < 60) return asimOnbellek.m;
+  const nesil = asimNesil;
   const otoMap = await otoSifirlamaGetir(env, now);
-  const wk = weekStartSaglayici(now, tamAyar, otoMap, "claude");
-  const [devices, uyeler, kullanim, lim, fable] = await Promise.all([
-    env.DB.prepare("SELECT id, label, uye_id FROM devices").all(),
+  const wk = weekStartSaglayici(now, tamAyar, otoMap, saglayici);
+  const etkinAlt = etkinDonemAltSinir(tamAyar, saglayici, wk, wk + WEEK);
+  const altSaat = Math.floor(etkinAlt / 3600) * 3600;
+  const edgeAnahtar = `asim/${saglayici}/${wk}/${etkinAlt}`;
+  const bellek = asimOnbellek.get(edgeAnahtar);
+  if (bellek && now - bellek.t < ASIM_TTL_SN) return bellek.m;
+  const edgeKayit = await edgeJsonOku(edgeAnahtar);
+  if (edgeKayit && Array.isArray(edgeKayit.m) && now - edgeKayit.t < ASIM_TTL_SN) {
+    const m = new Map(edgeKayit.m);
+    // süre, edge'den okuma anından değil ilk hesaplamadan sayılır
+    if (nesil === asimNesil) asimOnbellek.set(edgeAnahtar, { t: edgeKayit.t, m });
+    return m;
+  }
+  const dilimAlt = altSaat;
+  const modelSarti = claudeMu ? " AND model >= 'claude-' AND model < 'claude.'" : "";
+  const [devices, uyeler, lim, fable, haftaAyar, uyeOfisMap, gecmisW, kullanim, kullanim5] = await Promise.all([
+    env.DB.prepare("SELECT id, label, uye_id, izinli_saglayici, srv_flags FROM devices").all(),
     env.DB.prepare("SELECT id, ad FROM uyeler").all(),
+    claudeMu
+      ? env.DB.prepare("SELECT pct, set_at FROM limit_log WHERE week = ?").bind(wk).first()
+      : env.DB.prepare("SELECT pct, set_at FROM saglayici_limit_log WHERE saglayici = ? AND week = ?").bind(saglayici, wk).first(),
+    claudeMu
+      ? env.DB.prepare("SELECT t, ham FROM limit_gecmis WHERE t >= ? AND ham LIKE '%fable%' ORDER BY t DESC LIMIT 1").bind(wk).first()
+      : Promise.resolve(null),
+    claudeMu
+      ? env.DB.prepare("SELECT limit_taban_t FROM hafta_ayar WHERE week = ?").bind(wk).first()
+      : Promise.resolve(null),
+    uyeOfisHaritasiGetir(env, now),
+    claudeMu
+      ? env.DB.prepare("SELECT device_id, t, w_pct, w_reset, ham FROM limit_gecmis WHERE t >= ? AND t < ? AND w_pct IS NOT NULL ORDER BY t LIMIT 5000")
+          .bind(wk, wk + WEEK).all()
+      : env.DB.prepare("SELECT device_id, t, w_pct, w_reset, ham FROM saglayici_limit_gecmis WHERE saglayici = ? AND t >= ? AND t < ? ORDER BY t LIMIT 5000")
+          .bind(saglayici, wk, wk + WEEK).all(),
     env.DB.prepare(
-      `SELECT device_id, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
-         FROM usage_v WHERE hour >= ? AND hour < ? GROUP BY device_id, model`
-    ).bind(wk, wk + WEEK).all(),
-    env.DB.prepare("SELECT pct FROM limit_log WHERE week = ?").bind(wk).first(),
-    env.DB.prepare("SELECT ham FROM limit_gecmis WHERE t >= ? AND ham LIKE '%fable%' ORDER BY t DESC LIMIT 1").bind(wk).first(),
+      `SELECT device_id, hour, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr, MAX(updated_at) AS max_upd
+         FROM usage_v
+        WHERE hour >= ? AND hour < ?${modelSarti}
+        GROUP BY device_id, hour, model`
+    ).bind(altSaat, wk + WEEK).all(),
+    env.DB.prepare(
+      `SELECT device_id, bucket, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
+         FROM usage5_v
+        WHERE bucket >= ?${modelSarti}
+        GROUP BY device_id, bucket, model`
+    ).bind(dilimAlt).all(),
   ]);
-  const m = new Map();
-  const gruplar = new Map(uyeler.results.map((u) => [u.id, { id: u.id, ad: u.ad, devs: [], usd: 0, fusd: 0 }]));
+  const tabanT = Math.max(
+    (haftaAyar && haftaAyar.limit_taban_t) || 0,
+    saglayiciTabanOf(tamAyar, saglayici, wk),
+    etkinAlt > wk ? etkinAlt : 0
+  );
+  const devIds = new Set(devices.results.map((d) => d.id));
+  const ayriHesapSet = new Set();
+  const farkliBayrak = "farkli_hesap_" + saglayici;
   for (const d of devices.results) {
-    const g = gruplar.get(d.uye_id);
-    if (g) g.devs.push(d.id); else gruplar.set("c:" + d.id, { id: "c:" + d.id, ad: d.label, devs: [d.id], usd: 0, fusd: 0 });
+    const kayitli = cihazKayitliOfisler(d.id, d.uye_id, uyeOfisMap, tamAyar, d.izinli_saglayici);
+    if (!kayitli.has(saglayici)) continue;
+    try {
+      const sf = JSON.parse(d.srv_flags || "[]");
+      if (Array.isArray(sf) && sf.some((x) => x && x.k === farkliBayrak)) ayriHesapSet.add(d.id);
+    } catch {}
   }
-  const grupOf = new Map();
-  for (const g of gruplar.values()) for (const id of g.devs) grupOf.set(id, g);
-  for (const r of kullanim.results) {
-    if (saglayiciOf(r.model) !== "claude") continue;
-    const g = grupOf.get(r.device_id);
-    if (!g) continue;
-    const c = costOf(r);
-    g.usd += c;
-    if (/fable/i.test(r.model)) g.fusd += c;
+  const uyeAdMap = new Map(uyeler.results.map((u) => [u.id, u.ad]));
+  const gruplar = new Map();
+  if (Array.isArray(sistemAyar.ofisUyeler)) {
+    for (const gid of sistemAyar.ofisUyeler) {
+      if (uyeAdMap.has(gid)) gruplar.set(gid, { id: gid, ad: uyeAdMap.get(gid), devs: [], usd: 0, fusd: 0 });
+    }
   }
-  const n = gruplar.size;
-  if (!n) { asimOnbellek = { t: now, m }; return m; }
-  // Claude ofisinde elle üye listesi seçildiyse yalnızca o üyeler (ve bilgisayarları) paylaşıma katılır
-  const liste = sistemAyar.ofisUyeler ? [...gruplar.values()].filter((g) => sistemAyar.ofisUyeler.includes(g.id)) : [...gruplar.values()];
-  const payMap = grupPaylariHesapla(liste, sistemAyar);
-  const tolerans = (sistemAyar.ofis && Number.isFinite(sistemAyar.ofis.asimEsik)) ? sistemAyar.ofis.asimEsik : 0;
-  const toplam = liste.reduce((a, g) => a + g.usd, 0);
-  const toplamF = liste.reduce((a, g) => a + g.fusd, 0);
+  const ortakCihazSet = new Set();
+  for (const d of devices.results) {
+    const kayitli = cihazKayitliOfisler(d.id, d.uye_id, uyeOfisMap, tamAyar, d.izinli_saglayici);
+    if (!kayitli.has(saglayici) || ayriHesapSet.has(d.id)) continue;
+    ortakCihazSet.add(d.id);
+    if (d.uye_id && uyeAdMap.has(d.uye_id)) {
+      let g = gruplar.get(d.uye_id);
+      if (!g) {
+        g = { id: d.uye_id, ad: uyeAdMap.get(d.uye_id), devs: [], usd: 0, fusd: 0 };
+        gruplar.set(d.uye_id, g);
+      }
+      g.devs.push(d.id);
+    } else {
+      gruplar.set("c:" + d.id, { id: "c:" + d.id, ad: d.label, devs: [d.id], usd: 0, fusd: 0 });
+    }
+  }
+  const gecerliLimitCihazi = (devId) => !devId || devId === "fable" || devId === "3p" || !devIds.has(devId) || ortakCihazSet.has(devId);
+  const gecmisSuz = (gecmisW.results || []).filter((r) => gecerliLimitCihazi(r.device_id));
+  const etkinW = claudeMu
+    ? etkinHafta(gecmisSuz, tabanT, true)
+    : etkinHafta(gecmisSuz.filter((r) => r.t >= wk && r.w_pct !== null), tabanT, false);
+  const etkinG = saglayici === "gemini"
+    ? etkinHamHafta(gecmisSuz.filter((r) => r.t >= wk), "agy_gemini", tabanT)
+    : null;
+  const anaEtkinW = etkinW || etkinG;
+  const limEtkin = lim && (!tabanT || lim.set_at >= tabanT) ? lim : null;
+  let anaPct = anaEtkinW ? anaEtkinW.pct : (limEtkin ? limEtkin.pct : null);
+  const elleMi = claudeMu
+    ? (!etkinW && !!limEtkin)
+    : ((!anaEtkinW && !!limEtkin) || gecmisSuz.some((r) => r.device_id === "" && r.t >= tabanT));
+
   let fpct = null;
-  if (fable) {
+  if (claudeMu && fable && fable.t >= tabanT) {
     try {
       const f = JSON.parse(fable.ham);
       const k = Object.keys(f).find((x) => /fable/i.test(x) && x.endsWith("used_percentage") && Number.isFinite(f[x]));
       if (k) fpct = f[k];
     } catch {}
   }
+  const m = new Map();
+  if (anaPct === null && fpct === null) {
+    return asimSakla(edgeAnahtar, m, now, nesil);
+  }
+
+  const grupOf = new Map();
+  for (const g of gruplar.values()) for (const id of g.devs) grupOf.set(id, g);
+  const sglSatirOk = (r) => saglayiciOf(r.model) === saglayici && grupOf.has(r.device_id);
+  let saatlikFiltreli = donemSaatlikSuz(kullanim.results, kullanim5.results, etkinAlt, wk + WEEK, sglSatirOk);
+  let besFiltreli = (kullanim5.results || []).filter((r) => sglSatirOk(r) && r.bucket >= etkinAlt);
+
+  if (saglayici === "gemini" && anaPct !== null) {
+    const topGem = saatlikFiltreli.reduce((acc, r) => acc + (!gemini3pModelMi(r.model) ? costOf(r) : 0), 0);
+    if (topGem > 0) {
+      saatlikFiltreli = saatlikFiltreli.filter((r) => !gemini3pModelMi(r.model));
+      besFiltreli = besFiltreli.filter((r) => !gemini3pModelMi(r.model));
+    } else if (!elleMi) {
+      anaPct = null;
+    }
+  }
+  if (anaPct === null && fpct === null) {
+    return asimSakla(edgeAnahtar, m, now, nesil);
+  }
+
+  const saatlikMaliyet = [];
+  for (const r of saatlikFiltreli) {
+    const g = grupOf.get(r.device_id);
+    if (!g) continue;
+    const c = costOf(r);
+    g.usd += c;
+    if (claudeMu && /fable/i.test(r.model)) g.fusd += c;
+    saatlikMaliyet.push({ device_id: r.device_id, hour: r.hour, model: r.model, usd: c, max_upd: r.max_upd || 0 });
+  }
+  const besMaliyet = besFiltreli.map((r) => ({ device_id: r.device_id, bucket: r.bucket, model: r.model, usd: costOf(r) }));
+
+  // Ofiste elle üye listesi seçildiyse yalnızca o üyeler (ve bilgisayarları) paylaşıma katılır
+  const liste = sistemAyar.ofisUyeler ? [...gruplar.values()].filter((g) => sistemAyar.ofisUyeler.includes(g.id)) : [...gruplar.values()];
+  const n = liste.length;
+  if (!n) {
+    return asimSakla(edgeAnahtar, m, now, nesil);
+  }
+  const aktifCihazKume = new Set();
+  for (const g of liste) for (const id of g.devs) aktifCihazKume.add(id);
+  const dilimler = dilimBirlestir(
+    saatlikMaliyet.filter((r) => aktifCihazKume.has(r.device_id)),
+    besMaliyet.filter((r) => aktifCihazKume.has(r.device_id))
+  );
+  const paySonuc = anaPct !== null
+    ? kotaPaylastir({
+        seri: anaEtkinW ? anaEtkinW.seri : [],
+        pct: anaPct,
+        setAt: anaEtkinW ? anaEtkinW.set_at : (limEtkin ? limEtkin.set_at : now),
+        elle: elleMi,
+        bas: etkinAlt,
+        son: Math.min(now, wk + WEEK),
+        dilimler,
+      })
+    : null;
+
+  const payMap = grupPaylariHesapla(liste, sistemAyar);
+  const tolerans = (sistemAyar.ofis && Number.isFinite(sistemAyar.ofis.asimEsik)) ? sistemAyar.ofis.asimEsik : 0;
+  const toplamF = liste.reduce((a, g) => a + g.fusd, 0);
   const yuvarla = (x) => Math.round(x * 10) / 10;
+  const pencereAnahtar = etkinAlt || wk;
   for (const g of liste) {
     const hak = payMap.get(g.id) ?? (100 / n);
     if (hak <= 0 && g.usd <= 0 && g.fusd <= 0) continue;
-    const a = { ad: g.ad };
-    if (lim && toplam > 0 && g.usd > 0) {
-      const used = lim.pct * (g.usd / toplam);
-      if (used >= hak + tolerans - 0.005) a.w = [yuvarla(used), yuvarla(hak)];
+    const a = { ad: g.ad, wk: pencereAnahtar };
+    if (paySonuc) {
+      const used = g.devs.reduce((acc, id) => acc + (paySonuc.byDevice[id] || 0), 0);
+      if (used > 0 && (hak <= 0 ? used > 0.005 : used >= hak + tolerans - 0.005)) a.w = [yuvarla(used), yuvarla(hak)];
     }
-    if (fpct !== null && toplamF > 0 && g.fusd > 0) {
+    if (claudeMu && fpct !== null && toplamF > 0 && g.fusd > 0) {
       const used = fpct * (g.fusd / toplamF);
-      if (used >= hak + tolerans - 0.005) a.f = [yuvarla(used), yuvarla(hak)];
+      if (hak <= 0 ? used > 0.005 : used >= hak + tolerans - 0.005) a.f = [yuvarla(used), yuvarla(hak)];
     }
     if (a.w || a.f) for (const id of g.devs) m.set(id, a);
   }
-  asimOnbellek = { t: now, m };
-  return m;
+  return asimSakla(edgeAnahtar, m, now, nesil);
+}
+async function asimTablosu(env, now) {
+  return asimTablosuSaglayici(env, now, "claude");
 }
 
 // "@uzun" satırları (istem eşiğini aşan mesajlar) maliyetleri hesaplandıktan sonra sade model adıyla birleştirilir
@@ -570,7 +949,10 @@ function sadeBirlestir(satirlar, anahtarlar) {
     const k = anahtarlar.map((a) => x[a]).join("|");
     const v = m.get(k);
     if (!v) { m.set(k, x); continue; }
-    for (const [a, d] of Object.entries(x)) if (!anahtarlar.includes(a) && typeof d === "number") v[a] = (v[a] || 0) + d;
+    for (const [a, d] of Object.entries(x)) {
+      if (anahtarlar.includes(a) || typeof d !== "number") continue;
+      v[a] = a === "max_upd" ? Math.max(v[a] || 0, d) : (v[a] || 0) + d;
+    }
   }
   return [...m.values()];
 }
@@ -637,7 +1019,7 @@ function sonrakiHaftaSn(referans, simdi) {
 
 let otoSifirlamaBellek = { t: 0, map: null };
 async function otoSifirlamaGetir(env, now = Math.floor(Date.now() / 1000), zorla = false) {
-  if (!zorla && otoSifirlamaBellek.map && now - otoSifirlamaBellek.t < 60) return otoSifirlamaBellek.map;
+  if (!zorla && otoSifirlamaBellek.map && now - otoSifirlamaBellek.t < 600) return otoSifirlamaBellek.map;
   const map = new Map();
   try {
     const { results } = await env.DB.prepare("SELECT saglayici, reset_at, okundu_at, cihaz_id FROM oto_hafta_sifirlama").all();
@@ -646,27 +1028,44 @@ async function otoSifirlamaGetir(env, now = Math.floor(Date.now() / 1000), zorla
         map.set(r.saglayici, { reset_at: r.reset_at, okundu_at: r.okundu_at || 0, cihaz_id: r.cihaz_id || "" });
       }
     }
-    if (!map.has("claude")) {
-      const cl = await env.DB.prepare("SELECT device_id, t, w_reset, ham FROM limit_gecmis WHERE device_id != '' AND device_id != 'fable' AND w_reset IS NOT NULL ORDER BY t DESC LIMIT 1").first();
-      if (cl && Number.isFinite(cl.w_reset)) {
-        let gercekReset = false;
-        try {
-          const h = JSON.parse(cl.ham || "{}");
-          gercekReset = Number.isFinite(h["seven_day.resets_at"]) && h["seven_day.resets_at"] <= cl.t + 10 * 86400;
-        } catch {}
-        if (gercekReset) map.set("claude", { reset_at: cl.w_reset, okundu_at: cl.t || 0, cihaz_id: cl.device_id || "" });
+    if (!map.has("claude") || !map.has("chatgpt") || !map.has("gemini")) {
+      const kilitZamanMap = new Map();
+      try {
+        const { results: kl } = await env.DB.prepare("SELECT saglayici, kilitlendi_at FROM hesap_kilit").all();
+        for (const r of kl || []) {
+          if (r && r.saglayici && Number.isFinite(r.kilitlendi_at)) kilitZamanMap.set(r.saglayici, r.kilitlendi_at);
+        }
+      } catch {}
+      if (!map.has("claude")) {
+        const minT = kilitZamanMap.get("claude") || 0;
+        const cl = await env.DB.prepare("SELECT device_id, t, w_reset, ham FROM limit_gecmis WHERE device_id != '' AND device_id != 'fable' AND t >= ? AND w_reset IS NOT NULL ORDER BY t DESC LIMIT 1")
+          .bind(minT).first();
+        if (cl && Number.isFinite(cl.w_reset)) {
+          let gercekReset = false;
+          try {
+            const h = JSON.parse(cl.ham || "{}");
+            gercekReset = Number.isFinite(h["seven_day.resets_at"]) && h["seven_day.resets_at"] <= cl.t + 10 * 86400;
+          } catch {}
+          if (gercekReset) map.set("claude", { reset_at: cl.w_reset, okundu_at: cl.t || 0, cihaz_id: cl.device_id || "" });
+        }
       }
-    }
-    if (!map.has("chatgpt") || !map.has("gemini")) {
-      const { results: ek } = await env.DB.prepare("SELECT saglayici, device_id, t, w_reset, ham FROM saglayici_limit_gecmis WHERE device_id != '' AND w_reset IS NOT NULL AND w_reset <= t + 864000 ORDER BY t DESC LIMIT 20").all();
-      for (const r of ek || []) {
-        if (!SAGLAYICILAR.includes(r.saglayici) || map.has(r.saglayici)) continue;
-        let gercekReset = false;
-        try {
-          const h = JSON.parse(r.ham || "{}");
-          gercekReset = Number.isFinite(h["seven_day.resets_at"]);
-        } catch {}
-        if (gercekReset) map.set(r.saglayici, { reset_at: r.w_reset, okundu_at: r.t || 0, cihaz_id: r.device_id || "" });
+      for (const eksikSgl of ["chatgpt", "gemini"]) {
+        if (map.has(eksikSgl)) continue;
+        const minT = kilitZamanMap.get(eksikSgl) || 0;
+        const { results: ek } = await env.DB.prepare(
+          "SELECT saglayici, device_id, t, w_reset, ham FROM saglayici_limit_gecmis WHERE saglayici = ? AND device_id != '' AND t >= ? AND w_reset IS NOT NULL AND w_reset <= t + 864000 ORDER BY t DESC LIMIT 5"
+        ).bind(eksikSgl, minT).all();
+        for (const r of ek || []) {
+          let gercekReset = false;
+          try {
+            const h = JSON.parse(r.ham || "{}");
+            gercekReset = Number.isFinite(h["seven_day.resets_at"]);
+          } catch {}
+          if (gercekReset) {
+            map.set(eksikSgl, { reset_at: r.w_reset, okundu_at: r.t || 0, cihaz_id: r.device_id || "" });
+            break;
+          }
+        }
       }
     }
   } catch {}
@@ -748,14 +1147,82 @@ const MAX_SKEW = 300;
 const SESSION_DAYS = 30;
 const enc = new TextEncoder();
 
+const API_SEC_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "cross-origin-resource-policy": "same-origin",
+};
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...API_SEC_HEADERS, ...extra },
   });
 const hexToBytes = (h) => new Uint8Array(h.match(/../g).map((b) => parseInt(b, 16)));
 const toHex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const sha256Hex = async (bytes) => toHex(await crypto.subtle.digest("SHA-256", bytes));
+
+async function boyutSinirliOku(req, maxBayt) {
+  const cl = Number(req.headers.get("content-length"));
+  if (Number.isFinite(cl) && cl > maxBayt) return { ok: false, yanit: json({ hata: "gövde çok büyük" }, 413) };
+  if (!req.body || typeof req.body.getReader !== "function") {
+    const ab = await req.arrayBuffer();
+    if (ab.byteLength > maxBayt) return { ok: false, yanit: json({ hata: "gövde çok büyük" }, 413) };
+    return { ok: true, bayt: new Uint8Array(ab) };
+  }
+  const okuyucu = req.body.getReader();
+  const parcalar = [];
+  let toplam = 0;
+  try {
+    while (true) {
+      const { done, value } = await okuyucu.read();
+      if (done) break;
+      toplam += value.byteLength;
+      if (toplam > maxBayt) {
+        await okuyucu.cancel().catch(() => {});
+        return { ok: false, yanit: json({ hata: "gövde çok büyük" }, 413) };
+      }
+      parcalar.push(value);
+    }
+  } finally {
+    okuyucu.releaseLock?.();
+  }
+  const birlesik = new Uint8Array(toplam);
+  let ofset = 0;
+  for (const p of parcalar) {
+    birlesik.set(p, ofset);
+    ofset += p.byteLength;
+  }
+  return { ok: true, bayt: birlesik };
+}
+
+async function jsonGovdeOku(req, maxBayt = 65536, bosKabul = false) {
+  const okunan = await boyutSinirliOku(req, maxBayt);
+  if (!okunan.ok) return okunan;
+  if (bosKabul && okunan.bayt.length === 0) return { ok: true, veri: {}, bayt: okunan.bayt };
+  try {
+    const veri = JSON.parse(new TextDecoder().decode(okunan.bayt));
+    if (!veri || typeof veri !== "object" || Array.isArray(veri)) return { ok: false, yanit: json({ hata: "json" }, 400) };
+    return { ok: true, veri, bayt: okunan.bayt };
+  } catch {
+    return { ok: false, yanit: json({ hata: "json" }, 400) };
+  }
+}
+
+function ipAnahtari(req) {
+  const ham = String(req.headers.get("cf-connecting-ip") || "").trim().toLowerCase();
+  if (!ham) return "yok";
+  if (!ham.includes(":")) return ham.slice(0, 45);
+  const v4Gomulu = ham.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4Gomulu) return v4Gomulu[1];
+  const bolum = ham.split("%")[0].split("::");
+  if (bolum.length > 2) return ham.slice(0, 45);
+  const sol = bolum[0] ? bolum[0].split(":").filter(Boolean) : [];
+  const sag = bolum.length === 2 && bolum[1] ? bolum[1].split(":").filter(Boolean) : [];
+  const eksik = Math.max(0, 8 - (sol.length + sag.length));
+  const tam = [...sol, ...Array(eksik).fill("0"), ...sag].slice(0, 4).map((x) => x.padStart(4, "0"));
+  return tam.length === 4 ? tam.join(":") + "::/64" : ham.slice(0, 45);
+}
 
 async function safeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
@@ -779,7 +1246,8 @@ async function hmacHex(keyStr, msg) {
 // Acil durum: VIEW_KEY (kurulum anahtarı) ile giriş süper yönetici oturumu açar; ilk hesabı kurmak için de gerekir.
 const KULLANICI_ADI_RE = /^[\p{L}\p{N}][\p{L}\p{N}._@-]{1,63}$/u;
 const OFIS_ROLLERI = ["uye", "yonetici"];
-const PBKDF2_TUR = 20000;
+const PBKDF2_TUR = 100000;
+const SAHTE_PBKDF2_TUZ = "746f6b656e2d70616e6f73752d736168";
 const TOKEN_SURE = { davet: 7 * 86400, sifirla: 24 * 3600 };
 const kullaniciAdiTemizle = (s) => String(s || "").trim().toLocaleLowerCase("tr-TR").slice(0, 64);
 
@@ -827,7 +1295,7 @@ function bayrakSaglayici(kod) {
 async function uyeOfisHaritasiGetir(env, now) {
   if (uyeOfisBellek.map && now - uyeOfisBellek.t < 60) return uyeOfisBellek.map;
   const [kRows, oRows] = await Promise.all([
-    env.DB.prepare("SELECT id, rol, uye_id, durum FROM kullanicilar WHERE durum != 'pasif' AND uye_id != ''").all(),
+    env.DB.prepare("SELECT id, rol, uye_id, durum FROM kullanicilar WHERE uye_id != ''").all(),
     env.DB.prepare("SELECT kullanici_id, saglayici FROM kullanici_ofis").all(),
   ]);
   const kulOfis = new Map();
@@ -839,6 +1307,7 @@ async function uyeOfisHaritasiGetir(env, now) {
   const map = new Map();
   for (const u of kRows.results || []) {
     if (!map.has(u.uye_id)) map.set(u.uye_id, new Set());
+    if (u.durum === "pasif") continue;
     const hedef = map.get(u.uye_id);
     if (u.rol === "super") {
       for (const sgl of SAGLAYICILAR) hedef.add(sgl);
@@ -849,23 +1318,28 @@ async function uyeOfisHaritasiGetir(env, now) {
   uyeOfisBellek = { t: now, map };
   return map;
 }
-function cihazKayitliOfisler(devId, uyeId, uyeOfisMap, sistemAyar) {
-  const set = new Set();
+function cihazKayitliOfisler(devId, uyeId, uyeOfisMap, sistemAyar, izinliSaglayici = "cgm") {
+  const izinliSet = new Set(pakettenSaglayicilar(cihazEtkinPaket(izinliSaglayici)));
+  const uyeSet = new Set();
   const uyeKayitli = !!(uyeId && uyeOfisMap && uyeOfisMap.has(uyeId));
   if (uyeKayitli) {
-    for (const sgl of uyeOfisMap.get(uyeId)) set.add(sgl);
+    for (const sgl of uyeOfisMap.get(uyeId)) uyeSet.add(sgl);
   }
   const sa = (sistemAyar && sistemAyar.saglayiciAyar) || {};
   for (const sgl of SAGLAYICILAR) {
     const secili = sa[sgl] && Array.isArray(sa[sgl].uyeler) ? sa[sgl].uyeler : null;
     if (secili && ((uyeId && secili.includes(uyeId)) || (devId && secili.includes("c:" + devId)))) {
-      set.add(sgl);
+      uyeSet.add(sgl);
     }
   }
-  if (!uyeKayitli && set.size === 0) {
-    for (const sgl of SAGLAYICILAR) set.add(sgl);
+  if (!uyeKayitli && uyeSet.size === 0) {
+    for (const sgl of SAGLAYICILAR) uyeSet.add(sgl);
   }
-  return set;
+  const sonuc = new Set();
+  for (const sgl of uyeSet) {
+    if (izinliSet.has(sgl)) sonuc.add(sgl);
+  }
+  return sonuc;
 }
 
 const kullaniciUnut = (id) => { kullaniciOnbellek.delete(id); uyeOfisBellek = { t: 0, map: null }; };
@@ -894,7 +1368,15 @@ async function oturumOlustur(env, kullanici) {
   return `${exp}.u${kullanici.id}.${s}.${await hmacHex(env.ADMIN_KEY, `oturum:v3:${exp}:${kullanici.id}:${s}`)}`;
 }
 async function erisimCoz(req, env) {
-  if (await isAdminBearer(req, env)) return erisimOlustur(null, true);
+  const auth = req.headers.get("authorization") || "";
+  if (auth.startsWith("Bearer ")) {
+    const ip = ipAnahtari(req);
+    const { asildi, now } = await denemeSiniri(env, "bearer:" + ip, 15, 900);
+    if (asildi) return BOS_ERISIM;
+    if (await safeEqual(auth.slice(7), env.ADMIN_KEY)) return erisimOlustur(null, true);
+    await denemeYaz(env, "bearer:" + ip, 900, now);
+    return BOS_ERISIM;
+  }
   const ck = (req.headers.get("cookie") || "").match(/(?:^|;\s*)oturum=([^;]+)/);
   if (!ck) return BOS_ERISIM;
   const p = ck[1].split(".");
@@ -917,62 +1399,91 @@ async function isAdminBearer(req, env) {
 }
 const cookie = (val, maxAge) => `oturum=${val}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
 
-// Çerezle yapılan POST'larda başka siteden gelen istekleri reddet
-function sameOrigin(req, url) {
+// Tarayıcı POST uçlarında sıkı CSRF koruması: Origin başlığı zorunlu (açık Authorization: Bearer hariç)
+function tarayiciPostGuvenliMi(req, url, jsonZorunlu = true) {
   const o = req.headers.get("origin");
-  return !o || o === url.origin;
-}
-
-async function denemeSiniri(env, anahtar) {
-  const now = Math.floor(Date.now() / 1000);
-  const f = await env.DB.prepare("SELECT count, window_start FROM login_fail WHERE ip = ?").bind(anahtar).first();
-  return { asildi: !!(f && now - f.window_start < 900 && f.count >= 10), f, now };
-}
-async function denemeYaz(env, anahtar, f, now) {
-  if (!f || now - f.window_start >= 900) await env.DB.prepare("INSERT OR REPLACE INTO login_fail (ip, count, window_start) VALUES (?,1,?)").bind(anahtar, now).run();
-  else await env.DB.prepare("UPDATE login_fail SET count = count + 1 WHERE ip = ?").bind(anahtar).run();
-}
-async function oranDenetle(env, anahtar, limit = 30, pencereSn = 60) {
-  const now = Math.floor(Date.now() / 1000);
-  const f = await env.DB.prepare("SELECT count, window_start FROM login_fail WHERE ip = ?").bind(anahtar).first();
-  if (f && now - f.window_start < pencereSn && f.count >= limit) return false;
-  if (!f || now - f.window_start >= pencereSn) {
-    await env.DB.prepare("INSERT OR REPLACE INTO login_fail (ip, count, window_start) VALUES (?,1,?)").bind(anahtar, now).run();
-  } else {
-    await env.DB.prepare("UPDATE login_fail SET count = count + 1 WHERE ip = ?").bind(anahtar).run();
+  const sfs = (req.headers.get("sec-fetch-site") || "").toLowerCase();
+  if (sfs && sfs !== "same-origin" && sfs !== "none") return false;
+  const bearerVar = (req.headers.get("authorization") || "").startsWith("Bearer ");
+  if (bearerVar) {
+    if (o && o !== url.origin) return false;
+  } else if (o !== url.origin) {
+    return false;
+  }
+  if (jsonZorunlu) {
+    const ct = (req.headers.get("content-type") || "").toLowerCase();
+    if (!ct.includes("application/json")) return false;
   }
   return true;
 }
 
+async function denemeSiniri(env, anahtar, limit = 10, pencereSn = 900) {
+  const now = Math.floor(Date.now() / 1000);
+  const f = await env.DB.prepare("SELECT count, window_start FROM login_fail WHERE ip = ?").bind(anahtar).first();
+  return { asildi: !!(f && now - f.window_start < pencereSn && f.count >= limit), now };
+}
+async function denemeYaz(env, anahtar, pencereSn = 900, now = Math.floor(Date.now() / 1000)) {
+  await env.DB.prepare(
+    `INSERT INTO login_fail (ip, count, window_start) VALUES (?1, 1, ?2)
+     ON CONFLICT(ip) DO UPDATE SET
+       count = CASE WHEN ?2 - login_fail.window_start >= ?3 THEN 1 ELSE login_fail.count + 1 END,
+       window_start = CASE WHEN ?2 - login_fail.window_start >= ?3 THEN ?2 ELSE login_fail.window_start END`
+  ).bind(anahtar, now, pencereSn).run();
+}
+async function oranDenetle(env, anahtar, limit = 30, pencereSn = 60) {
+  const now = Math.floor(Date.now() / 1000);
+  const sayim = await env.DB.prepare(
+    `INSERT INTO login_fail (ip, count, window_start) VALUES (?1, 1, ?2)
+     ON CONFLICT(ip) DO UPDATE SET
+       count = CASE WHEN ?2 - login_fail.window_start >= ?3 THEN 1 ELSE login_fail.count + 1 END,
+       window_start = CASE WHEN ?2 - login_fail.window_start >= ?3 THEN ?2 ELSE login_fail.window_start END
+     RETURNING count`
+  ).bind(anahtar, now, pencereSn).first("count");
+  return Number(sayim) <= limit;
+}
+
 async function handleLogin(req, env) {
-  const ip = req.headers.get("cf-connecting-ip") || "yok";
-  const { asildi, f, now } = await denemeSiniri(env, ip);
-  if (asildi) return json({ hata: "Çok fazla deneme. 15 dakika sonra tekrar dene." }, 429);
-  let body;
-  try { body = await req.json(); } catch { return json({ hata: "json" }, 400); }
-  const sifre = String(body.sifre || "");
+  const ip = ipAnahtari(req);
+  const ipAnahtar = "giris-ip:" + ip;
+  const { asildi: ipAsildi, now } = await denemeSiniri(env, ipAnahtar, 20, 900);
+  if (ipAsildi) return json({ hata: "Çok fazla deneme. 15 dakika sonra tekrar dene." }, 429);
+  const okunan = await jsonGovdeOku(req, 16384);
+  if (!okunan.ok) return okunan.yanit;
+  const body = okunan.veri;
+  const sifre = String(body.sifre || "").slice(0, 256);
   const ka = kullaniciAdiTemizle(body.kullanici_adi);
   if (ka) {
+    const kulAnahtar = `giris-kul:${ip}:${ka}`;
+    const { asildi: kulAsildi } = await denemeSiniri(env, kulAnahtar, 10, 900);
+    if (kulAsildi) return json({ hata: "Çok fazla deneme. 15 dakika sonra tekrar dene." }, 429);
     const u = await env.DB.prepare("SELECT id, sifre, durum FROM kullanicilar WHERE kullanici_adi = ?").bind(ka).first();
-    if (u && u.durum === "aktif" && (await sifreDogrula(sifre, u.sifre))) {
-      await env.DB.batch([
-        env.DB.prepare("DELETE FROM login_fail WHERE ip = ?").bind(ip),
-        env.DB.prepare("UPDATE kullanicilar SET son_giris = ? WHERE id = ?").bind(now, u.id),
-      ]);
+    let dogru = false;
+    if (u && u.durum === "aktif" && u.sifre) {
+      dogru = await sifreDogrula(sifre, u.sifre);
+    } else {
+      await sifreOzetle(sifre || "x", SAHTE_PBKDF2_TUZ, PBKDF2_TUR);
+    }
+    if (dogru) {
+      const yukseltilecek = !String(u.sifre || "").startsWith(`pbkdf2$${PBKDF2_TUR}$`);
+      const stmts = [
+        env.DB.prepare("DELETE FROM login_fail WHERE ip = ?").bind(kulAnahtar),
+        yukseltilecek
+          ? env.DB.prepare("UPDATE kullanicilar SET son_giris = ?, sifre = ? WHERE id = ?").bind(now, await sifreOzetle(sifre), u.id)
+          : env.DB.prepare("UPDATE kullanicilar SET son_giris = ? WHERE id = ?").bind(now, u.id),
+      ];
+      await env.DB.batch(stmts);
       const k = await kullaniciGetir(env, u.id, true);
       return json({ tamam: true }, 200, { "set-cookie": cookie(await oturumOlustur(env, k), SESSION_DAYS * 86400) });
     }
-    await denemeYaz(env, ip, f, now);
-    if (u && u.durum === "davetli") return json({ hata: "Bu hesap henüz etkinleştirilmedi. Yöneticinin paylaştığı bağlantıyla şifreni belirle." }, 401);
-    if (u && u.durum === "pasif") return json({ hata: "Bu hesap yönetici tarafından devre dışı bırakıldı." }, 401);
+    await Promise.all([denemeYaz(env, ipAnahtar, 900, now), denemeYaz(env, kulAnahtar, 900, now)]);
     return json({ hata: "Kullanıcı adı veya şifre yanlış." }, 401);
   }
   // Acil durum: kurulum anahtarı (VIEW_KEY)
   if (await safeEqual(sifre, env.VIEW_KEY)) {
-    await env.DB.prepare("DELETE FROM login_fail WHERE ip = ?").bind(ip).run();
+    await env.DB.prepare("DELETE FROM login_fail WHERE ip = ?").bind(ipAnahtar).run();
     return json({ tamam: true, acil: true }, 200, { "set-cookie": cookie(await oturumOlustur(env, null), SESSION_DAYS * 86400) });
   }
-  await denemeYaz(env, ip, f, now);
+  await denemeYaz(env, ipAnahtar, 900, now);
   return json({ hata: "Kullanıcı adı ve şifreni gir." }, 401);
 }
 
@@ -982,12 +1493,15 @@ async function superVarMi(env) {
 
 // İlk kurulum: hiç süper yönetici yoksa, kurulum anahtarını (VIEW_KEY) bilen kişi ilk hesabı açar
 async function handleKurulum(req, env) {
-  const ip = req.headers.get("cf-connecting-ip") || "yok";
-  const { asildi, f, now } = await denemeSiniri(env, ip);
+  const ip = ipAnahtari(req);
+  const ipAnahtar = "kurulum:" + ip;
+  const { asildi, now } = await denemeSiniri(env, ipAnahtar, 10, 900);
   if (asildi) return json({ hata: "Çok fazla deneme. 15 dakika sonra tekrar dene." }, 429);
   if (await superVarMi(env)) return json({ hata: "Kurulum zaten tamamlandı. Kullanıcı adın ve şifrenle giriş yap." }, 409);
-  const b = await req.json();
-  if (!(await safeEqual(String(b.anahtar || ""), env.VIEW_KEY))) { await denemeYaz(env, ip, f, now); return json({ hata: "Kurulum anahtarı yanlış." }, 401); }
+  const okunan = await jsonGovdeOku(req, 16384);
+  if (!okunan.ok) return okunan.yanit;
+  const b = okunan.veri;
+  if (!(await safeEqual(String(b.anahtar || ""), env.VIEW_KEY))) { await denemeYaz(env, ipAnahtar, 900, now); return json({ hata: "Kurulum anahtarı yanlış." }, 401); }
   const ka = kullaniciAdiTemizle(b.kullanici_adi);
   if (!KULLANICI_ADI_RE.test(ka)) return json({ hata: "Kullanıcı adı en az 2 karakter olmalı ve boşluk içermemeli (örn. deniz)." }, 400);
   const hata = sifreKurali(b.sifre);
@@ -1034,13 +1548,21 @@ async function tokenCoz(env, ham) {
   if (!r || r.son < Math.floor(Date.now() / 1000) || r.durum === "pasif") return null;
   return r;
 }
-async function handleTokenBilgi(env, url) {
+async function handleTokenBilgi(req, env, url) {
+  if (!(await oranDenetle(env, "token:" + ipAnahtari(req), 20, 900))) {
+    return json({ gecerli: false, hata: "Çok fazla istek." }, 429);
+  }
   const t = await tokenCoz(env, url.searchParams.get("t"));
   if (!t) return json({ gecerli: false });
   return json({ gecerli: true, tur: t.tur, kullanici_adi: t.kullanici_adi, ad: t.ad });
 }
 async function handleSifreBelirle(req, env) {
-  const b = await req.json();
+  if (!(await oranDenetle(env, "sifrebel:" + ipAnahtari(req), 15, 900))) {
+    return json({ hata: "Çok fazla deneme. 15 dakika sonra tekrar dene." }, 429);
+  }
+  const okunan = await jsonGovdeOku(req, 16384);
+  if (!okunan.ok) return okunan.yanit;
+  const b = okunan.veri;
   const t = await tokenCoz(env, b.t);
   if (!t) return json({ hata: "Bağlantının süresi dolmuş ya da daha önce kullanılmış. Yöneticiden yeni bir bağlantı iste." }, 400);
   const hata = sifreKurali(b.sifre);
@@ -1079,14 +1601,18 @@ async function varsayilanUyePaketi(env, uyeId, ofisler) {
   return "cgm";
 }
 
-async function cihazIzinUygula(env, devId, hamIzin) {
+async function cihazIzinUygula(env, devId, hamIzin, izinVerilenSet = null) {
   const id = String(devId || "").trim();
   if (!/^[a-f0-9]{32}$/.test(id)) return json({ hata: "Geçerli bir bilgisayar seçin." }, 400);
   const yeniPaket = paketNormalize(hamIzin);
   if (!yeniPaket) return json({ hata: "En az bir veri sağlayıcısı seçin." }, 400);
-  const dv = await env.DB.prepare("SELECT id, flags, srv_flags, hesaplar, hesap_eposta FROM devices WHERE id = ?").bind(id).first();
+  const yeniSaglayicilar = pakettenSaglayicilar(yeniPaket);
+  if (izinVerilenSet && yeniSaglayicilar.some((s) => !izinVerilenSet.has(s))) {
+    return json({ hata: "Yalnızca erişimin olan ofislerin veri sağlayıcılarını seçebilirsin." }, 403);
+  }
+  const dv = await env.DB.prepare("SELECT id, flags, srv_flags, hesaplar, hesap_eposta, hesap_gecis FROM devices WHERE id = ?").bind(id).first();
   if (!dv) return json({ hata: "Bilgisayar bulunamadı." }, 404);
-  const yeniSet = new Set(pakettenSaglayicilar(yeniPaket));
+  const yeniSet = new Set(yeniSaglayicilar);
   const bayrakSuz = (ham) => {
     let arr = [];
     try { arr = JSON.parse(ham || "[]"); } catch {}
@@ -1118,10 +1644,96 @@ async function cihazIzinUygula(env, devId, hamIzin) {
       }
     }
   } catch {}
-  await env.DB.prepare("UPDATE devices SET izinli_saglayici = ?, flags = ?, srv_flags = ?, hesaplar = ?, hesap_eposta = ? WHERE id = ?")
-    .bind(yeniPaket, JSON.stringify(temizFlags), JSON.stringify(temizSrvFlags), JSON.stringify(temizHesaplar), JSON.stringify(temizEpostalar), id).run();
-  okumaOnbellekTemizle(false);
+  const temizGecis = {};
+  try {
+    const gObj = JSON.parse(dv.hesap_gecis || "{}");
+    if (gObj && typeof gObj === "object" && !Array.isArray(gObj)) {
+      for (const sgl of SAGLAYICILAR) {
+        if (yeniSet.has(sgl) && Number.isSafeInteger(gObj[sgl]) && gObj[sgl] >= 1600000000) temizGecis[sgl] = gObj[sgl];
+      }
+    }
+  } catch {}
+  const stmts = [
+    env.DB.prepare("UPDATE devices SET izinli_saglayici = ?, flags = ?, srv_flags = ?, hesaplar = ?, hesap_eposta = ?, hesap_gecis = ? WHERE id = ?")
+      .bind(yeniPaket, JSON.stringify(temizFlags), JSON.stringify(temizSrvFlags), JSON.stringify(temizHesaplar), JSON.stringify(temizEpostalar), JSON.stringify(temizGecis), id),
+  ];
+  for (const sgl of SAGLAYICILAR) {
+    if (!yeniSet.has(sgl)) {
+      stmts.push(env.DB.prepare("DELETE FROM oto_hafta_sifirlama WHERE cihaz_id = ? AND saglayici = ?").bind(id, sgl));
+    }
+  }
+  await env.DB.batch(stmts);
+  await onbellekSurumArttir(env);
   return json({ ok: true, tamam: true, device_id: id, izinli_saglayici: yeniPaket, paket: yeniPaket });
+}
+
+async function cihazBildirimUygula(env, devId, hamMod) {
+  const id = String(devId || "").trim();
+  if (!/^[a-f0-9]{32}$/.test(id)) return json({ hata: "Geçerli bir bilgisayar seçin." }, 400);
+  const ham = String(hamMod || "").trim().toLowerCase();
+  if (!BILDIRIM_MODLARI.includes(ham)) return json({ hata: "Geçersiz bildirim modu." }, 400);
+  const r = await env.DB.prepare("UPDATE devices SET bildirim_mod = ? WHERE id = ?").bind(ham, id).run();
+  if (!r.meta || !r.meta.changes) return json({ hata: "Bilgisayar bulunamadı." }, 404);
+  asimOnbellekTemizle();
+  await onbellekSurumArttir(env);
+  return json({ tamam: true, bildirim_mod: ham });
+}
+
+function ayarAnahtarSil(ayar, silAnahtar) {
+  if (!ayar || typeof ayar !== "object") return null;
+  let degisti = false;
+  const ozelPaylar = { ...(ayar.ozelPaylar || {}) };
+  if (Object.hasOwn(ozelPaylar, silAnahtar)) { delete ozelPaylar[silAnahtar]; degisti = true; }
+  const gorunumler = { ...((ayar.ofis && ayar.ofis.gorunumler) || {}) };
+  if (Object.hasOwn(gorunumler, silAnahtar)) { delete gorunumler[silAnahtar]; degisti = true; }
+  const saglayiciAyar = {};
+  for (const sgl of SAGLAYICILAR) {
+    const cur = { ...((ayar.saglayiciAyar && ayar.saglayiciAyar[sgl]) || {}) };
+    if (Array.isArray(cur.uyeler) && cur.uyeler.includes(silAnahtar)) {
+      cur.uyeler = cur.uyeler.filter((x) => x !== silAnahtar);
+      degisti = true;
+    }
+    if (cur.ozelPaylar && Object.hasOwn(cur.ozelPaylar, silAnahtar)) {
+      cur.ozelPaylar = { ...cur.ozelPaylar };
+      delete cur.ozelPaylar[silAnahtar];
+      degisti = true;
+    }
+    saglayiciAyar[sgl] = cur;
+  }
+  if (!degisti) return null;
+  return { ...ayar, ozelPaylar, ofis: { ...(ayar.ofis || {}), gorunumler }, saglayiciAyar };
+}
+
+async function cihazTamSil(env, devId) {
+  const id = String(devId || "").trim();
+  if (!/^[a-f0-9]{32}$/.test(id)) return;
+  const now = Math.floor(Date.now() / 1000);
+  const [sistemAyar, otoMap] = await Promise.all([ayarYukle(env), otoSifirlamaGetir(env, now)]);
+  const wkClaude = weekStartSaglayici(now, sistemAyar, otoMap, "claude");
+  const stmts = [
+    env.DB.prepare("DELETE FROM devices WHERE id = ?").bind(id),
+    env.DB.prepare("DELETE FROM usage_h WHERE device_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM usage_5m WHERE device_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM haric WHERE device_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM limit_gecmis WHERE device_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM saglayici_limit_gecmis WHERE device_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM limit_okuma WHERE device_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM oto_hafta_sifirlama WHERE cihaz_id = ?").bind(id),
+    env.DB.prepare("UPDATE hesap_kilit SET cihaz_id = '' WHERE cihaz_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM limit_log WHERE week = ?").bind(wkClaude),
+    limitLogYenile(env, wkClaude, sglEkTaban(sistemAyar, "claude", wkClaude)),
+  ];
+  for (const sgl of ["chatgpt", "gemini"]) {
+    const wkS = weekStartSaglayici(now, sistemAyar, otoMap, sgl);
+    stmts.push(
+      env.DB.prepare("DELETE FROM saglayici_limit_log WHERE saglayici = ? AND week = ?").bind(sgl, wkS),
+      saglayiciLimitLogYenile(env, sgl, wkS, sglEkTaban(sistemAyar, sgl, wkS))
+    );
+  }
+  await env.DB.batch(stmts);
+  const temizAyar = ayarAnahtarSil(sistemAyar, "c:" + id);
+  if (temizAyar) await ayarKaydet(env, temizAyar);
+  else await onbellekSurumArttir(env);
 }
 
 // ---------- kendi hesabım ----------
@@ -1132,28 +1744,36 @@ async function handleHesap(req, env, path, url, erisim) {
   const kendiCihaz = async (id) => u.uye_id && (await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND uye_id = ?").bind(String(id || ""), u.uye_id).first());
   if (path === "/api/hesap" && req.method === "GET") {
     const hamCihazlar = u.uye_id
-      ? (await env.DB.prepare("SELECT id, label, created_at, last_seen, client_ver, os, srv_flags, izinli_saglayici, calisan_paket FROM devices WHERE uye_id = ? ORDER BY created_at").bind(u.uye_id).all()).results
+      ? (await env.DB.prepare("SELECT id, label, created_at, last_seen, client_ver, os, srv_flags, izinli_saglayici, calisan_paket, bildirim_mod FROM devices WHERE uye_id = ? ORDER BY created_at").bind(u.uye_id).all()).results
       : [];
-    const cihazlar = hamCihazlar.map(({ srv_flags, izinli_saglayici, calisan_paket, ...c }) => ({
+    const cihazlar = hamCihazlar.map(({ srv_flags, izinli_saglayici, calisan_paket, bildirim_mod, ...c }) => ({
       ...c,
       izinli_saglayici: cihazEtkinPaket(izinli_saglayici),
       calisan_paket: calisan_paket || "",
+      bildirim_mod: bildirimModTemizle(bildirim_mod),
       ozel_istemci: typeof srv_flags === "string" && srv_flags.includes('"ozel_istemci"'),
     }));
     const uye = u.uye_id ? await env.DB.prepare("SELECT id, ad FROM uyeler WHERE id = ?").bind(u.uye_id).first() : null;
     return json({ kullanici: { id: u.id, kullanici_adi: u.kullanici_adi, ad: u.ad, rol: u.rol, son_giris: u.son_giris, olusturuldu: u.olusturuldu }, ofisler: u.ofisler, uye, cihazlar, latest: sonSurumOf(), now });
   }
   if (path === "/api/hesap/profil" && req.method === "POST") {
-    const b = await req.json();
+    const okunan = await jsonGovdeOku(req, 16384);
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
     const ad = temizMetin(b.ad, 60, "");
     if (!ad) return json({ hata: "Adını yaz." }, 400);
     await env.DB.prepare("UPDATE kullanicilar SET ad = ? WHERE id = ?").bind(ad, u.id).run();
     kullaniciUnut(u.id);
-    okumaOnbellekTemizle(false);
+    await onbellekSurumArttir(env);
     return json({ tamam: true });
   }
   if (path === "/api/hesap/sifre" && req.method === "POST") {
-    const b = await req.json();
+    if (!(await oranDenetle(env, "hesapsifre:" + u.id, 10, 900))) {
+      return json({ hata: "Çok fazla deneme. 15 dakika sonra tekrar dene." }, 429);
+    }
+    const okunan = await jsonGovdeOku(req, 16384);
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
     const kayit = await env.DB.prepare("SELECT sifre FROM kullanicilar WHERE id = ?").bind(u.id).first();
     if (!(await sifreDogrula(String(b.eski || ""), kayit && kayit.sifre))) return json({ hata: "Mevcut şifren yanlış." }, 400);
     const hata = sifreKurali(b.yeni);
@@ -1168,13 +1788,24 @@ async function handleHesap(req, env, path, url, erisim) {
     return json({ tamam: true }, 200, { "set-cookie": cookie(await oturumOlustur(env, k), SESSION_DAYS * 86400) });
   }
   if (path === "/api/hesap/kod" && req.method === "POST") {
-    const b = await req.json();
+    if (!(await oranDenetle(env, "hesapkod:" + u.id, 15, 900))) {
+      return json({ hata: "Çok fazla eşleşme kodu üretildi. Biraz bekleyip tekrar dene." }, 429);
+    }
+    const okunan = await jsonGovdeOku(req, 16384);
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
     const l = String(b.label || "").trim().slice(0, 40);
     if (!l) return json({ hata: "Bilgisayara bir ad ver." }, 400);
+    if (!erisim.admin && erisim.gor.size === 0) {
+      return json({ hata: "Henüz bir ofise eklenmediğin için bilgisayar eşleştiremezsin." }, 403);
+    }
     let paket;
     if (b.izinli_saglayici !== undefined) {
       paket = paketNormalize(b.izinli_saglayici);
       if (!paket) return json({ hata: "En az bir veri sağlayıcısı seçin." }, 400);
+      if (!erisim.admin && pakettenSaglayicilar(paket).some((s) => !erisim.gor.has(s))) {
+        return json({ hata: "Yalnızca erişimin olan ofislerin veri sağlayıcılarını seçebilirsin." }, 403);
+      }
     }
     let uyeId = u.uye_id;
     if (!uyeId || !(await env.DB.prepare("SELECT 1 FROM uyeler WHERE id = ?").bind(uyeId).first())) {
@@ -1188,7 +1819,15 @@ async function handleHesap(req, env, path, url, erisim) {
       ]);
       kullaniciUnut(u.id);
     }
-    if (!paket) paket = await varsayilanUyePaketi(env, uyeId, u.ofisler);
+    if (!paket) {
+      const hamPaket = await varsayilanUyePaketi(env, uyeId, u.ofisler);
+      if (!erisim.admin) {
+        const kesisim = pakettenSaglayicilar(hamPaket).filter((s) => erisim.gor.has(s));
+        paket = paketNormalize(kesisim.length ? kesisim : [...erisim.gor]) || "m";
+      } else {
+        paket = hamPaket;
+      }
+    }
     const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     const s = [...crypto.getRandomValues(new Uint8Array(10))].map((x) => alphabet[x % alphabet.length]).join("");
     const code = `${s.slice(0, 5)}-${s.slice(5)}`;
@@ -1199,31 +1838,38 @@ async function handleHesap(req, env, path, url, erisim) {
     return json({ code, label: l, expires_at: now + 900, izinli_saglayici: paket, paket });
   }
   if (path === "/api/hesap/cihaz-izin" && req.method === "POST") {
-    const b = await req.json();
+    const okunan = await jsonGovdeOku(req, 16384);
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
     const devId = String(b.device_id || b.id || "").trim();
     if (!erisim.admin && !(await kendiCihaz(devId))) return json({ hata: "Bu bilgisayar senin hesabına bağlı değil." }, 403);
-    return cihazIzinUygula(env, devId, b.izinli_saglayici);
+    return cihazIzinUygula(env, devId, b.izinli_saglayici, erisim.admin ? null : erisim.gor);
+  }
+  if (path === "/api/hesap/cihaz-bildirim" && req.method === "POST") {
+    const okunan = await jsonGovdeOku(req, 16384);
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
+    const devId = String(b.device_id || b.id || "").trim();
+    if (!erisim.admin && !(await kendiCihaz(devId))) return json({ hata: "Bu bilgisayar senin hesabına bağlı değil." }, 403);
+    return cihazBildirimUygula(env, devId, b.bildirim_mod);
   }
   if (path === "/api/hesap/cihaz-adlandir" && req.method === "POST") {
-    const b = await req.json();
+    const okunan = await jsonGovdeOku(req, 16384);
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
     const l = String(b.label || "").trim().slice(0, 40);
     if (!l) return json({ hata: "Ad boş olamaz." }, 400);
     if (!(await kendiCihaz(b.id))) return json({ hata: "Bu bilgisayar senin hesabına bağlı değil." }, 403);
     await env.DB.prepare("UPDATE devices SET label = ? WHERE id = ?").bind(l, String(b.id)).run();
-    okumaOnbellekTemizle(false);
+    await onbellekSurumArttir(env);
     return json({ tamam: true });
   }
   if (path === "/api/hesap/cihaz-sil" && req.method === "POST") {
-    const b = await req.json();
+    const okunan = await jsonGovdeOku(req, 16384);
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
     if (!(await kendiCihaz(b.id))) return json({ hata: "Bu bilgisayar senin hesabına bağlı değil." }, 403);
-    const id = String(b.id);
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM devices WHERE id = ?").bind(id),
-      env.DB.prepare("DELETE FROM usage_h WHERE device_id = ?").bind(id),
-      env.DB.prepare("DELETE FROM usage_5m WHERE device_id = ?").bind(id),
-      env.DB.prepare("DELETE FROM haric WHERE device_id = ?").bind(id),
-    ]);
-    okumaOnbellekTemizle(true);
+    await cihazTamSil(env, String(b.id));
     return json({ tamam: true });
   }
   return json({ hata: "bulunamadı" }, 404);
@@ -1236,7 +1882,7 @@ function ofisRolleriTemizle(o) {
   for (const s of SAGLAYICILAR) if (OFIS_ROLLERI.includes(o[s])) out[s] = o[s];
   return out;
 }
-async function kullaniciYonetimi(req, env, path, url, erisim) {
+async function kullaniciYonetimi(req, env, path, url, erisim, okunanGovde = null) {
   const now = Math.floor(Date.now() / 1000);
   if (path === "/api/yonetim/kullanicilar" && req.method === "GET") {
     const [k, o, t] = await Promise.all([
@@ -1253,8 +1899,14 @@ async function kullaniciYonetimi(req, env, path, url, erisim) {
       now,
     });
   }
+  const govdeAl = async () => {
+    if (okunanGovde) return { ok: true, veri: okunanGovde };
+    return jsonGovdeOku(req, 65536);
+  };
   if (path === "/api/yonetim/kullanici" && req.method === "POST") {
-    const b = await req.json();
+    const okunan = await govdeAl();
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
     const ka = kullaniciAdiTemizle(b.kullanici_adi);
     if (!KULLANICI_ADI_RE.test(ka)) return json({ hata: "Kullanıcı adı en az 2 karakter olmalı; yalnızca harf, rakam, nokta, tire ve alt çizgi içerebilir." }, 400);
     const ad = temizMetin(b.ad, 60, ka);
@@ -1292,11 +1944,14 @@ async function kullaniciYonetimi(req, env, path, url, erisim) {
       ...Object.entries(ofisler).map(([s, r]) => env.DB.prepare("INSERT INTO kullanici_ofis (kullanici_id, saglayici, rol) VALUES (?,?,?)").bind(id, s, r)),
     ]);
     kullaniciUnut(id);
+    await onbellekSurumArttir(env);
     const baglanti = yeni ? await baglantiUret(env, url.origin, id, "davet") : null;
     return json({ tamam: true, id, kullanici_adi: ka, baglanti });
   }
   if (path === "/api/yonetim/kullanici-baglanti" && req.method === "POST") {
-    const b = await req.json();
+    const okunan = await govdeAl();
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
     const u = await kullaniciGetir(env, String(b.id || ""), true);
     if (!u) return json({ hata: "Kullanıcı bulunamadı." }, 404);
     if (u.durum === "pasif") return json({ hata: "Devre dışı hesaba bağlantı üretilemez." }, 400);
@@ -1304,13 +1959,17 @@ async function kullaniciYonetimi(req, env, path, url, erisim) {
     return json({ tamam: true, ...(await baglantiUret(env, url.origin, u.id, tur)) });
   }
   if (path === "/api/yonetim/kullanici-oturum-kapat" && req.method === "POST") {
-    const b = await req.json();
+    const okunan = await govdeAl();
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
     const r = await env.DB.prepare("UPDATE kullanicilar SET oturum_surum = oturum_surum + 1 WHERE id = ?").bind(String(b.id || "")).run();
     kullaniciUnut(String(b.id || ""));
     return r.meta.changes ? json({ tamam: true }) : json({ hata: "Kullanıcı bulunamadı." }, 404);
   }
   if (path === "/api/yonetim/kullanici-sil" && req.method === "POST") {
-    const b = await req.json();
+    const okunan = await govdeAl();
+    if (!okunan.ok) return okunan.yanit;
+    const b = okunan.veri;
     const id = String(b.id || "");
     if (erisim.kullanici && erisim.kullanici.id === id) return json({ hata: "Kendi hesabını silemezsin." }, 400);
     await env.DB.batch([
@@ -1319,6 +1978,7 @@ async function kullaniciYonetimi(req, env, path, url, erisim) {
       env.DB.prepare("DELETE FROM kullanicilar WHERE id = ?").bind(id),
     ]);
     kullaniciUnut(id);
+    await onbellekSurumArttir(env);
     return json({ tamam: true }); // masası (üye kaydı), bilgisayarları ve geçmiş verileri silinmez
   }
   return null;
@@ -1326,7 +1986,8 @@ async function kullaniciYonetimi(req, env, path, url, erisim) {
 
 // ---------- veri alma ----------
 const MODEL_RE = /^[a-z0-9][a-z0-9.\-_]{0,63}(@uzun)?$/; // @uzun: istem eşiğini aşan mesajlar (sürüm 16+)
-const isCount = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 1e12;
+const MAX_COUNT = 1_000_000_000;
+const isCount = (n) => Number.isSafeInteger(n) && n >= 0 && n <= MAX_COUNT;
 
 // Oturum etiketi (sid): istemci gönderir; hariç tutma kararı yalnızca sunucuda, yöneticinin verdiği kayıtlara göre verilir
 const SID_RE = /^[a-f0-9]{16}$/;
@@ -1350,6 +2011,15 @@ function limitOkumaV(l, now) {
     const v = r[k];
     if (!LIMIT_KEY_RE.test(k) || typeof v !== "number" || !Number.isFinite(v)) return null;
     if ((k === "used_percentage" || k.endsWith(".used_percentage")) && (v < 0 || v > 100)) return null;
+    if (k === "resets_at" || k.endsWith(".resets_at")) {
+      const ustSinir =
+        k.startsWith("five_hour.") || k.includes("_5h.")
+          ? l.t + 8 * 3600
+          : k.startsWith("thirty_day.")
+            ? l.t + 35 * 86400
+            : l.t + 10 * 86400;
+      if (v < l.t - 3600 || v > ustSinir) return null;
+    }
     temiz[k] = v;
   }
   return { t: l.t, r: temiz };
@@ -1447,7 +2117,7 @@ function etkinHamHafta(rows, alanOn, taban = 0, minReset = 0) {
     const pct = h && Number(h[pctK]);
     const res = h && Number(h[resK]);
     if (!Number.isFinite(pct) || !Number.isFinite(res)) continue;
-    if (res <= r.t + 8 * 3600) continue;
+    if (!h.manual && !h.manual_3p && res <= r.t + 8 * 3600) continue;
     if (minReset > 0 && res <= minReset) continue;
     hamSatirlar.push({ t: r.t, w_pct: pct, w_reset: res });
   }
@@ -1470,36 +2140,82 @@ function etkinHam5(rows, alanOn, now) {
   return etkin5(hamSatirlar, now);
 }
 
-// limit_log'u (haftanın etkin değeri) geçmişten yeniden hesaplar: en yeni penceredeki en büyük okuma, taban sonrası.
+// limit_log'u (haftanın etkin değeri) geçmişten yeniden hesaplar: en yeni pencerede Claude App öncelikli ve en son güncellenen okuma.
 // Tek SQL ifadesi: ek okuma gerektirmez. Okuma yoksa satıra dokunmaz.
-function limitLogYenile(env, hs) {
+function limitLogYenile(env, hs, ekTaban = 0) {
   return env.DB.prepare(
     `INSERT INTO limit_log (week, pct, set_at)
-     SELECT ?1, MAX(w_pct), MAX(t) FROM limit_gecmis
-      WHERE t >= MAX(?1, COALESCE((SELECT limit_taban_t FROM hafta_ayar WHERE week = ?1), 0)) AND t < ?1 + ?2
-        AND w_pct IS NOT NULL AND w_reset IS NOT NULL
-        AND CAST(ROUND(w_reset / 3600.0) AS INTEGER) = (
-          SELECT MAX(CAST(ROUND(w_reset / 3600.0) AS INTEGER)) FROM limit_gecmis
-           WHERE t >= MAX(?1, COALESCE((SELECT limit_taban_t FROM hafta_ayar WHERE week = ?1), 0)) AND t < ?1 + ?2
-             AND w_pct IS NOT NULL AND w_reset IS NOT NULL)
-     HAVING COUNT(*) > 0
+     SELECT ?1, q.w_pct, q.t
+       FROM (
+         SELECT w_pct, t,
+                CASE
+                  WHEN device_id = '' OR ham LIKE '%"manual":1%' OR ham LIKE '%"kaynak_app":1%'
+                       OR (ham LIKE '%"seven_day.used_percentage"%' AND ham NOT LIKE '%seven_day.resets_at%' AND ham NOT LIKE '%"kaynak_app":0%')
+                  THEN 1 ELSE 0
+                END AS app_pri
+           FROM limit_gecmis
+          WHERE t >= MAX(?1, ?3, COALESCE((SELECT limit_taban_t FROM hafta_ayar WHERE week = ?1), 0))
+            AND t < ?1 + ?2
+            AND w_pct IS NOT NULL AND w_reset IS NOT NULL
+            AND (device_id = '' OR device_id NOT IN (SELECT id FROM devices WHERE srv_flags LIKE '%"farkli_hesap_claude"%'))
+            AND CAST(ROUND(w_reset / 3600.0) AS INTEGER) = (
+              SELECT MAX(CAST(ROUND(w_reset / 3600.0) AS INTEGER)) FROM limit_gecmis
+               WHERE t >= MAX(?1, ?3, COALESCE((SELECT limit_taban_t FROM hafta_ayar WHERE week = ?1), 0))
+                 AND t < ?1 + ?2
+                 AND w_pct IS NOT NULL AND w_reset IS NOT NULL
+                 AND (device_id = '' OR device_id NOT IN (SELECT id FROM devices WHERE srv_flags LIKE '%"farkli_hesap_claude"%'))
+            )
+       ) AS q
+      WHERE q.app_pri = 1
+         OR NOT EXISTS (
+           SELECT 1 FROM limit_gecmis g2
+            WHERE g2.t >= MAX(?1, ?3, COALESCE((SELECT limit_taban_t FROM hafta_ayar WHERE week = ?1), 0))
+              AND g2.t < ?1 + ?2
+              AND g2.w_pct IS NOT NULL AND g2.w_reset IS NOT NULL
+              AND (g2.device_id = '' OR g2.device_id NOT IN (SELECT id FROM devices WHERE srv_flags LIKE '%"farkli_hesap_claude"%'))
+              AND CAST(ROUND(g2.w_reset / 3600.0) AS INTEGER) = (
+                SELECT MAX(CAST(ROUND(w_reset / 3600.0) AS INTEGER)) FROM limit_gecmis
+                 WHERE t >= MAX(?1, ?3, COALESCE((SELECT limit_taban_t FROM hafta_ayar WHERE week = ?1), 0))
+                   AND t < ?1 + ?2
+                   AND w_pct IS NOT NULL AND w_reset IS NOT NULL
+                   AND (device_id = '' OR device_id NOT IN (SELECT id FROM devices WHERE srv_flags LIKE '%"farkli_hesap_claude"%'))
+              )
+              AND (g2.device_id = '' OR g2.ham LIKE '%"manual":1%' OR g2.ham LIKE '%"kaynak_app":1%'
+                   OR (g2.ham LIKE '%"seven_day.used_percentage"%' AND g2.ham NOT LIKE '%seven_day.resets_at%' AND g2.ham NOT LIKE '%"kaynak_app":0%'))
+              AND ABS(g2.t - q.t) <= 1200
+         )
+      ORDER BY q.t DESC, q.app_pri DESC
+      LIMIT 1
      ON CONFLICT(week) DO UPDATE SET pct = excluded.pct, set_at = excluded.set_at`
-  ).bind(hs, WEEK);
+  ).bind(hs, WEEK, Number(ekTaban) || 0);
 }
 
-function saglayiciLimitLogYenile(env, sgl, hs) {
+function saglayiciLimitLogYenile(env, sgl, hs, tabanT = 0) {
   return env.DB.prepare(
     `INSERT INTO saglayici_limit_log (saglayici, week, pct, set_at)
      SELECT ?1, ?2, MAX(w_pct), MAX(t) FROM saglayici_limit_gecmis
-      WHERE saglayici = ?1 AND t >= ?2 AND t < ?2 + ?3
+      WHERE saglayici = ?1 AND t >= MAX(?2, ?4) AND t < ?2 + ?3
         AND w_pct IS NOT NULL AND w_reset IS NOT NULL
         AND CAST(ROUND(w_reset / 3600.0) AS INTEGER) = (
           SELECT MAX(CAST(ROUND(w_reset / 3600.0) AS INTEGER)) FROM saglayici_limit_gecmis
-           WHERE saglayici = ?1 AND t >= ?2 AND t < ?2 + ?3
+           WHERE saglayici = ?1 AND t >= MAX(?2, ?4) AND t < ?2 + ?3
              AND w_pct IS NOT NULL AND w_reset IS NOT NULL)
      HAVING COUNT(*) > 0
      ON CONFLICT(saglayici, week) DO UPDATE SET pct = excluded.pct, set_at = excluded.set_at`
-  ).bind(sgl, hs, WEEK);
+  ).bind(sgl, hs, WEEK, Number(tabanT) || 0);
+}
+
+async function saglayiciTabanGuncelle(env, yamalar) {
+  const mevcut = await ayarYukle(env, true);
+  const tabanMap = { ...(mevcut.saglayiciLimitTaban || {}) };
+  for (const [anahtar, wk, t] of yamalar) {
+    const cur = { ...(tabanMap[anahtar] || {}) };
+    if (t > 0) cur[String(wk)] = t;
+    else delete cur[String(wk)];
+    if (Object.keys(cur).length) tabanMap[anahtar] = cur;
+    else delete tabanMap[anahtar];
+  }
+  return ayarKaydet(env, { saglayiciLimitTaban: tabanMap });
 }
 
 // Tek seferlik düzeltme: Claude Fable 5.2 kullanımı, 12 Kas 2026 03:40'a (Türkiye saati) kadar bu hafta için sayılmaz.
@@ -1509,22 +2225,29 @@ const FABLE_KESIM = { bas: 1794031200, kesim: 1794444000, re: /^claude-fable/i }
 function fableKesilmisSatir(model, t) {
   return FABLE_KESIM.re.test(model) && t >= FABLE_KESIM.bas && t < FABLE_KESIM.kesim;
 }
-function fableKesimUygula(rows, dilim, prevHRows = []) {
-  const saatBas = Math.floor(FABLE_KESIM.kesim / 3600) * 3600;
-  const outRows = rows.filter((r) => !fableKesilmisSatir(r.model, r.h));
-  const outDilim = dilim.filter((r) => !fableKesilmisSatir(r.model, r.t));
+// Verilen bir kesim zamanından (ve varsa alt pencere sınırından) önceki eşleşen satır ve 5 dk dilimlerini eler;
+// saat ortasından başlanıyorsa o saatin toplamını kesim sonrası 5 dakikalık dilimlerle yeniden kurar.
+function kesimSaatUygula(rows, dilim, prevHRows, { kesimSn, basSn = 0, eslesirMi, gecisSaatiYenidenKur = true }) {
+  const saatBas = Math.floor(kesimSn / 3600) * 3600;
+  const dilimBas = Math.floor(kesimSn / 300) * 300;
+  const outRows = rows.filter((r) => !(eslesirMi(r.model) && r.h >= basSn && r.h < saatBas));
+  const outDilim = dilim.filter((r) => !(eslesirMi(r.model) && r.t >= basSn && r.t < dilimBas));
+  if (!gecisSaatiYenidenKur) {
+    return { rows: outRows, dilim: outDilim };
+  }
+  const kalanRows = outRows.filter((r) => !(eslesirMi(r.model) && r.h === saatBas));
   const topla = new Map();
   for (const r of outDilim) {
-    if (!FABLE_KESIM.re.test(r.model) || r.t < FABLE_KESIM.kesim || r.t >= saatBas + 3600) continue;
+    if (!eslesirMi(r.model) || r.t < dilimBas || r.t >= saatBas + 3600) continue;
     const k = r.model + "|" + r.sid;
     const a = topla.get(k) || { model: r.model, sid: r.sid, vals: [0, 0, 0, 0, 0, 0] };
     r.vals.forEach((v, i) => { a.vals[i] += v; });
     topla.set(k, a);
   }
   // Gönderici yalnızca son 3 saatin 5-dk dilimlerini (body.m) yollar; 3 saat geçtikten sonra kesim saatinin
-  // (03:40–04:00) verisi silinmesin diye veritabanındaki temizlenmiş saatlik kayıtlarla üst sınır (MAX) alınır.
+  // verisi silinmesin diye veritabanındaki temizlenmiş saatlik kayıtlarla üst sınır (MAX) alınır.
   for (const p of prevHRows) {
-    if (p.hour !== saatBas || !FABLE_KESIM.re.test(p.model)) continue;
+    if (p.hour !== saatBas || !eslesirMi(p.model)) continue;
     const pVals = [p.input, p.output, p.cw5m, p.cw1h, p.cr, p.messages];
     const k = p.model + "|" + p.sid;
     const a = topla.get(k);
@@ -1534,8 +2257,34 @@ function fableKesimUygula(rows, dilim, prevHRows = []) {
       for (let i = 0; i < 6; i++) a.vals[i] = Math.max(a.vals[i], pVals[i]);
     }
   }
-  for (const a of topla.values()) outRows.push({ h: saatBas, model: a.model, sid: a.sid, vals: a.vals });
-  return { rows: outRows, dilim: outDilim };
+  for (const a of topla.values()) kalanRows.push({ h: saatBas, model: a.model, sid: a.sid, vals: a.vals });
+  return { rows: kalanRows, dilim: outDilim };
+}
+function fableKesimUygula(rows, dilim, prevHRows = []) {
+  return kesimSaatUygula(rows, dilim, prevHRows, {
+    kesimSn: FABLE_KESIM.kesim,
+    basSn: FABLE_KESIM.bas,
+    eslesirMi: (m) => FABLE_KESIM.re.test(m),
+    gecisSaatiYenidenKur: true,
+  });
+}
+function cihazGecisKesimUygula(rows, dilim, prevHRows = [], cihazGecis = {}, hamDilimVar = false) {
+  let curRows = rows;
+  let curDilim = dilim;
+  for (const sgl of SAGLAYICILAR) {
+    const gecisSn = Number(cihazGecis && cihazGecis[sgl]) || 0;
+    if (gecisSn < 1600000000) continue;
+    const gecisSaat = Math.floor(gecisSn / 3600) * 3600;
+    const res = kesimSaatUygula(curRows, curDilim, prevHRows, {
+      kesimSn: gecisSn,
+      basSn: 0,
+      eslesirMi: (m) => saglayiciOf(m) === sgl,
+      gecisSaatiYenidenKur: gecisSn > gecisSaat && hamDilimVar,
+    });
+    curRows = res.rows;
+    curDilim = res.dilim;
+  }
+  return { rows: curRows, dilim: curDilim };
 }
 
 function beklenenIkiliSha256(surum, hedef) {
@@ -1623,10 +2372,11 @@ async function handleIngest(req, env, ctx) {
   const now = Math.floor(Date.now() / 1000);
   if (Math.abs(now - ts) > MAX_SKEW) return json({ hata: "zaman damgası geçersiz" }, 401);
 
-  const raw = new Uint8Array(await req.arrayBuffer());
-  if (raw.length > 1024 * 1024) return json({ hata: "gövde çok büyük" }, 413);
+  const okunanGovde = await boyutSinirliOku(req, 1024 * 1024);
+  if (!okunanGovde.ok) return okunanGovde.yanit;
+  const raw = okunanGovde.bayt;
 
-  const row = await env.DB.prepare("SELECT secret, label, client_ver, srv_flags, izinli_saglayici, calisan_paket FROM devices WHERE id = ?").bind(device).first();
+  const row = await env.DB.prepare("SELECT secret, label, client_ver, last_seen, os, flags, srv_flags, uye_id, limit_sorgu, bildirim_son, bildirim_mod, hesaplar, hesap_eposta, hesap_gecis, izinli_saglayici, calisan_paket FROM devices WHERE id = ?").bind(device).first();
   if (!row) return json({ hata: "imza geçersiz" }, 401);
   const rawSha = await sha256Hex(raw);
   const msg = `v1\n${device}\n${ts}\n${rawSha}`;
@@ -1677,7 +2427,9 @@ async function handleIngest(req, env, ctx) {
     korunan.push({ k: kod, s: "s", at: now, t: String(metin || "").slice(0, 180) });
     await env.DB.prepare("UPDATE devices SET srv_flags = ?, last_seen = ? WHERE id = ?")
       .bind(JSON.stringify(korunan), now, device).run();
-    okumaOnbellekTemizle(false);
+    haftaYanitOnbellek.clear();
+    limitAnalizOnbellek.clear();
+    await edgeHaftaAnahtarlariSil(sistemAyarIlk, await otoSifirlamaGetir(env, now), now);
     return json({ hata: metin }, 403);
   };
 
@@ -1728,7 +2480,8 @@ async function handleIngest(req, env, ctx) {
     if (!prev) rowsMap.set(k, { ...r, vals: [...r.vals] });
     else for (let i = 0; i < 6; i++) prev.vals[i] += r.vals[i];
   }
-  const rowsV = [...rowsMap.values()];
+  const rowsVHam = [...rowsMap.values()];
+  if (!rowsVHam.every((r) => r.vals.every(isCount))) return json({ hata: "geçersiz satır" }, 400);
 
   const dilimHam = [];
   for (const r of body.m || []) {
@@ -1748,10 +2501,11 @@ async function handleIngest(req, env, ctx) {
     if (!prev) dilimMap.set(k, { ...r, vals: [...r.vals] });
     else for (let i = 0; i < 6; i++) prev.vals[i] += r.vals[i];
   }
-  const dilimV = [...dilimMap.values()];
+  const dilimVHam = [...dilimMap.values()];
+  if (!dilimVHam.every((r) => r.vals.every(isCount))) return json({ hata: "geçersiz dilim" }, 400);
 
   // Ortak hesap kilidi: yerel dosyalardan gelen e-posta adreslerini ve SHA-256 hesap özetlerini kontrol eder.
-  // İzinli olmayan sağlayıcıların hesap/e-posta/sıfırlama verileri yok sayılır ve kilit uyumsuzluğu üretmez.
+  // İzinli veya kayıtlı olmayan sağlayıcıların hesap/e-posta/sıfırlama verileri yok sayılır ve kilit uyumsuzluğu üretmez.
   const gelenHesap = {};
   if (body.hesap && typeof body.hesap === "object" && !Array.isArray(body.hesap)) {
     for (const sgl of SAGLAYICILAR) {
@@ -1788,91 +2542,31 @@ async function handleIngest(req, env, ctx) {
   // Sunucudaki mevcut satırlar (gönderim penceresi): hem azalma kontrolü hem de yalnızca değişeni yazmak için.
   // D1 ücretsiz planında günlük yazma sınırı var; her 5 dakikada yüzlerce aynı satırı yeniden yazmamak gerekir.
   const pencereBasi = Math.floor(now / 3600) * 3600 - 191 * 3600;
+  const prevHAlt = rowsVHam.reduce((mn, r) => (r.h < mn ? r.h : mn), pencereBasi);
   const dilimBasi = Math.floor((now - 4 * 3600) / 300) * 300;
-  const [sistemAyar, prevH, prev5, old, kilitRows, uyeOfisMap, otoMap] = await Promise.all([
+  const [sistemAyar, prevH, prev5, kilitRows, uyeOfisMap, otoMap] = await Promise.all([
     ayarYukle(env),
     env.DB.prepare("SELECT hour, model, sid, input, output, cw5m, cw1h, cr, messages FROM usage_h WHERE device_id = ? AND hour >= ?")
-      .bind(device, pencereBasi).all(),
+      .bind(device, prevHAlt).all(),
     env.DB.prepare("SELECT bucket, model, sid, input, output, cw5m, cw1h, cr, messages FROM usage_5m WHERE device_id = ? AND bucket >= ?")
       .bind(device, dilimBasi).all(),
-    env.DB.prepare("SELECT uye_id, srv_flags, limit_sorgu, bildirim_son, hesaplar, hesap_eposta FROM devices WHERE id = ?").bind(device).first(),
     env.DB.prepare("SELECT saglayici, hesap_ozet, eposta FROM hesap_kilit").all(),
     uyeOfisHaritasiGetir(env, now),
     otoSifirlamaGetir(env, now),
   ]);
+  const old = row;
 
-  const kayitliOfisler = cihazKayitliOfisler(device, (old && old.uye_id) || "", uyeOfisMap, sistemAyar);
-
-  const kilitMap = new Map((kilitRows.results || []).map((k) => [k.saglayici, { ozet: k.hesap_ozet || "", eposta: epostaTemizle(k.eposta) }]));
-  const engelliSaglayici = new Set();
-  const yeniKilitStmts = [];
+  const kayitliOfisler = cihazKayitliOfisler(device, (old && old.uye_id) || "", uyeOfisMap, sistemAyar, etkinPaket);
   for (const sgl of SAGLAYICILAR) {
-    if (!izinliSet.has(sgl)) continue;
-    if (sistemAyar.hesapKilitAktif && sistemAyar.hesapKilitAktif[sgl] === false) continue;
-    const h = gelenHesap[sgl] || "";
-    const ep = gelenEposta[sgl] || "";
-    if (!h && !ep) continue;
-    const kilitli = kilitMap.get(sgl);
-    if (!kilitli) {
-      kilitMap.set(sgl, { ozet: h, eposta: ep });
-      yeniKilitStmts.push(
-        env.DB.prepare("INSERT INTO hesap_kilit (saglayici, hesap_ozet, eposta, etiket, kilitlendi_at, cihaz_id) VALUES (?,?,?,?,?,?) ON CONFLICT(saglayici) DO NOTHING")
-          .bind(sgl, h, ep, row.label || "", now, device)
-      );
-    } else {
-      if (!kilitli.eposta && ep && kilitli.ozet && h === kilitli.ozet) {
-        kilitli.eposta = ep;
-        yeniKilitStmts.push(env.DB.prepare("UPDATE hesap_kilit SET eposta = ? WHERE saglayici = ? AND eposta = ''").bind(ep, sgl));
-      } else if (!kilitli.ozet && h && kilitli.eposta && ep === kilitli.eposta) {
-        kilitli.ozet = h;
-        yeniKilitStmts.push(env.DB.prepare("UPDATE hesap_kilit SET hesap_ozet = ? WHERE saglayici = ? AND hesap_ozet = ''").bind(h, sgl));
-      }
-      let uyumlu = true;
-      if (kilitli.eposta && ep) uyumlu = ep === kilitli.eposta;
-      else if (kilitli.ozet && h) uyumlu = h === kilitli.ozet;
-      else if (kilitli.eposta && !ep && kilitli.ozet && !h) uyumlu = true;
-      if (!uyumlu) engelliSaglayici.add(sgl);
+    if (!kayitliOfisler.has(sgl)) {
+      delete gelenHesap[sgl];
+      delete gelenEposta[sgl];
+      delete gelenHaftaReset[sgl];
     }
   }
+  const rowsV = rowsVHam.filter((r) => kayitliOfisler.has(saglayiciOf(r.model)));
+  const dilimV = dilimVHam.filter((r) => kayitliOfisler.has(saglayiciOf(r.model)));
 
-  const kabulRowsE = engelliSaglayici.size ? rowsV.filter((r) => !engelliSaglayici.has(saglayiciOf(r.model))) : rowsV;
-  const kabulDilimE = engelliSaglayici.size ? dilimV.filter((r) => !engelliSaglayici.has(saglayiciOf(r.model))) : dilimV;
-  const { rows: kabulRowsV, dilim: kabulDilimV } = fableKesimUygula(kabulRowsE, kabulDilimE, prevH.results);
-
-  const vkey = (v) => v.join(",");
-  const eskiH = new Map(prevH.results.map((r) => [`${r.hour}|${r.model}|${r.sid}`, vkey([r.input, r.output, r.cw5m, r.cw1h, r.cr, r.messages])]));
-  const eski5 = new Map(prev5.results.map((r) => [`${r.bucket}|${r.model}|${r.sid}`, vkey([r.input, r.output, r.cw5m, r.cw1h, r.cr, r.messages])]));
-
-  // Önceden gönderilmiş saatlerin sonradan azalması (ofis bazında, hariç tutmadan bağımsız): kayıtlar silinmiş ya da değiştirilmiş olabilir.
-  // Antigravity modelleri (agy-*) saat bazında "agy-*" anahtarıyla gruplanır ki v31 ("agy-gemini") -> v40 ("agy-gemini-4-carbon" vb.)
-  // geçişinde model adı ayrıntılanırken sahte azalan_gemini uyarısı üretilmesin.
-  const lostBySgl = { claude: 0, chatgpt: 0, gemini: 0 };
-  const winFrom = Math.floor(now / 3600) * 3600 - 7 * 86400;
-  const tokOf = (v) => v[0] + v[1] + v[2] + v[3] + v[4]; // mesaj sayısı hariç
-  const anomaliModelAnahtari = (model) => {
-    const t = tabanAd(model);
-    return t.startsWith("agy-") ? "agy-*" : t;
-  };
-  const inc = new Map();
-  for (const r of kabulRowsV) {
-    const k = r.h + "|" + anomaliModelAnahtari(r.model);
-    inc.set(k, (inc.get(k) || 0) + tokOf(r.vals));
-  }
-  const prevTok = new Map();
-  for (const r of prevH.results) {
-    const sgl = saglayiciOf(r.model);
-    if (!izinliSet.has(sgl) || r.hour < winFrom || (r.sid && r.sid.startsWith("manuel:")) || engelliSaglayici.has(sgl) || fableKesilmisSatir(r.model, r.hour)) continue;
-    const k = r.hour + "|" + anomaliModelAnahtari(r.model);
-    prevTok.set(k, (prevTok.get(k) || 0) + tokOf([r.input, r.output, r.cw5m, r.cw1h, r.cr]));
-  }
-  for (const [k, tok] of prevTok) {
-    const now_ = inc.get(k) || 0;
-    if (tok - now_ > 5000 && now_ < tok * 0.95) {
-      const modelAd = k.slice(k.indexOf("|") + 1);
-      const sgl = saglayiciOf(modelAd);
-      lostBySgl[sgl] = (lostBySgl[sgl] || 0) + (tok - now_);
-    }
-  }
   let oldFlags = [];
   try { oldFlags = JSON.parse((old && old.srv_flags) || "[]"); } catch {}
   let eskiHesaplar = {};
@@ -1880,61 +2574,317 @@ async function handleIngest(req, env, ctx) {
     const parsed = JSON.parse((old && old.hesaplar) || "{}");
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       for (const sgl of SAGLAYICILAR) {
-        if (izinliSet.has(sgl) && typeof parsed[sgl] === "string" && SID_RE.test(parsed[sgl])) eskiHesaplar[sgl] = parsed[sgl];
+        if (kayitliOfisler.has(sgl) && typeof parsed[sgl] === "string" && SID_RE.test(parsed[sgl])) eskiHesaplar[sgl] = parsed[sgl];
       }
     }
   } catch {}
   const cihazHesaplar = { ...eskiHesaplar, ...gelenHesap };
-  const cihazEpostalar = {};
+  const eskiEpostalar = {};
   try {
     const parsedEp = JSON.parse((old && old.hesap_eposta) || "{}");
     if (parsedEp && typeof parsedEp === "object" && !Array.isArray(parsedEp)) {
       for (const sgl of SAGLAYICILAR) {
-        if (!izinliSet.has(sgl)) continue;
+        if (!kayitliOfisler.has(sgl)) continue;
         const ep = epostaTemizle(parsedEp[sgl]);
-        if (ep) cihazEpostalar[sgl] = ep;
+        if (ep) eskiEpostalar[sgl] = ep;
       }
     }
   } catch {}
+  const eskiGecis = {};
+  try {
+    const parsedGc = JSON.parse((old && old.hesap_gecis) || "{}");
+    if (parsedGc && typeof parsedGc === "object" && !Array.isArray(parsedGc)) {
+      for (const sgl of SAGLAYICILAR) {
+        if (kayitliOfisler.has(sgl) && Number.isSafeInteger(parsedGc[sgl]) && parsedGc[sgl] >= 1600000000) {
+          eskiGecis[sgl] = parsedGc[sgl];
+        }
+      }
+    }
+  } catch {}
+  const cihazGecis = { ...eskiGecis };
+  const kilitMap = new Map((kilitRows.results || []).map((k) => [k.saglayici, { ozet: k.hesap_ozet || "", eposta: epostaTemizle(k.eposta) }]));
+  const cihazEpostalar = { ...eskiEpostalar };
+  const eksikEslesenSgl = [];
   for (const sgl of SAGLAYICILAR) {
-    if (!izinliSet.has(sgl)) continue;
-    if (gelenEposta[sgl]) cihazEpostalar[sgl] = gelenEposta[sgl];
-    else if (gelenHesap[sgl] && eskiHesaplar[sgl] && gelenHesap[sgl] !== eskiHesaplar[sgl]) delete cihazEpostalar[sgl];
+    if (!kayitliOfisler.has(sgl)) continue;
+    if (gelenEposta[sgl]) {
+      cihazEpostalar[sgl] = gelenEposta[sgl];
+    } else if (gelenHesap[sgl]) {
+      if (!eskiHesaplar[sgl] || gelenHesap[sgl] !== eskiHesaplar[sgl]) {
+        delete cihazEpostalar[sgl];
+      }
+      const kl = kilitMap.get(sgl);
+      if (kl && kl.ozet && gelenHesap[sgl] === kl.ozet && kl.eposta) {
+        cihazEpostalar[sgl] = kl.eposta;
+      } else if (!cihazEpostalar[sgl] && gelenHesap[sgl] !== eskiHesaplar[sgl]) {
+        eksikEslesenSgl.push(sgl);
+      }
+    }
+  }
+  if (eksikEslesenSgl.length > 0) {
+    const { results: digerCihazlar } = await env.DB.prepare(
+      "SELECT hesaplar, hesap_eposta FROM devices WHERE id != ? AND hesap_eposta != '{}'"
+    ).bind(device).all();
+    for (const dv of digerCihazlar || []) {
+      let dh = {}, de = {};
+      try { dh = JSON.parse(dv.hesaplar || "{}") || {}; } catch {}
+      try { de = JSON.parse(dv.hesap_eposta || "{}") || {}; } catch {}
+      for (const sgl of eksikEslesenSgl) {
+        if (cihazEpostalar[sgl]) continue;
+        const ep = epostaTemizle(de[sgl]);
+        if (ep && dh[sgl] === cihazHesaplar[sgl]) {
+          cihazEpostalar[sgl] = ep;
+        }
+      }
+    }
+  }
+
+  const engelliSaglayici = new Set();
+  const kimliksizEngelli = new Set();
+  const yeniKilitStmts = [];
+  const ogrenilenOzetSgl = [];
+  for (const sgl of SAGLAYICILAR) {
+    if (!kayitliOfisler.has(sgl)) continue;
+    if (sistemAyar.hesapKilitAktif && sistemAyar.hesapKilitAktif[sgl] === false) continue;
+    const h = gelenHesap[sgl] || "";
+    const ep = gelenEposta[sgl] || "";
+    const effH = cihazHesaplar[sgl] || "";
+    const effEp = cihazEpostalar[sgl] || "";
+    const kilitli = kilitMap.get(sgl);
+    if (!kilitli) {
+      if (!h && !ep) continue;
+      kilitMap.set(sgl, { ozet: h, eposta: ep });
+      yeniKilitStmts.push(
+        env.DB.prepare("INSERT INTO hesap_kilit (saglayici, hesap_ozet, eposta, etiket, kilitlendi_at, cihaz_id) VALUES (?,?,?,?,?,?) ON CONFLICT(saglayici) DO NOTHING")
+          .bind(sgl, h, ep, row.label || "", now, device)
+      );
+    } else if (!effH && !effEp) {
+      const sglVeriVar =
+        rowsV.some((r) => saglayiciOf(r.model) === sgl) ||
+        dilimV.some((r) => saglayiciOf(r.model) === sgl) ||
+        !!gelenHaftaReset[sgl] ||
+        (sgl === "claude" ? body.l !== undefined : !!(body.lp && body.lp[sgl] !== undefined));
+      if (sglVeriVar) {
+        engelliSaglayici.add(sgl);
+        kimliksizEngelli.add(sgl);
+      }
+    } else {
+      if (!kilitli.eposta && effEp && kilitli.ozet && effH === kilitli.ozet) {
+        kilitli.eposta = effEp;
+        yeniKilitStmts.push(env.DB.prepare("UPDATE hesap_kilit SET eposta = ? WHERE saglayici = ? AND eposta = ''").bind(effEp, sgl));
+      } else if (!kilitli.ozet && effH && kilitli.eposta && effEp === kilitli.eposta) {
+        kilitli.ozet = effH;
+        yeniKilitStmts.push(env.DB.prepare("UPDATE hesap_kilit SET hesap_ozet = ? WHERE saglayici = ? AND hesap_ozet = ''").bind(effH, sgl));
+        ogrenilenOzetSgl.push([sgl, effH, kilitli.eposta]);
+      }
+      const epCelisti = !!(kilitli.eposta && effEp && effEp !== kilitli.eposta);
+      const ozCelisti = !!(kilitli.ozet && effH && effH !== kilitli.ozet);
+      const enAzBiriEslesti =
+        (!!(kilitli.eposta && effEp && effEp === kilitli.eposta)) ||
+        (!!(kilitli.ozet && effH && effH === kilitli.ozet));
+      if (epCelisti || ozCelisti || !enAzBiriEslesti) engelliSaglayici.add(sgl);
+    }
+  }
+  // Aşım tablosuna kimin katıldığını yalnızca farkli_hesap_* bayrakları değiştirir (alım yolunda)
+  let asimUyelikDegisti = false;
+  if (ogrenilenOzetSgl.length > 0) {
+    const { results: esCihazlar } = await env.DB.prepare(
+      "SELECT id, hesaplar, hesap_eposta, srv_flags FROM devices WHERE id != ?"
+    ).bind(device).all();
+    for (const dv of esCihazlar || []) {
+      let dh = {}, de = {}, sf = [];
+      try { dh = JSON.parse(dv.hesaplar || "{}") || {}; } catch {}
+      try { de = JSON.parse(dv.hesap_eposta || "{}") || {}; } catch {}
+      try { sf = JSON.parse(dv.srv_flags || "[]") || []; } catch {}
+      let degisti = false;
+      for (const [sgl, oz, ep] of ogrenilenOzetSgl) {
+        if (dh[sgl] !== oz) continue;
+        const yeniSf = sf.filter((x) => x && x.k !== "farkli_hesap_" + sgl);
+        if (yeniSf.length !== sf.length) {
+          sf = yeniSf;
+          degisti = true;
+          asimUyelikDegisti = true;
+        }
+        if (ep && epostaTemizle(de[sgl]) !== ep) {
+          de[sgl] = ep;
+          degisti = true;
+        }
+      }
+      if (degisti) {
+        yeniKilitStmts.push(
+          env.DB.prepare("UPDATE devices SET hesap_eposta = ?, srv_flags = ? WHERE id = ?")
+            .bind(JSON.stringify(de), JSON.stringify(sf), dv.id)
+        );
+      }
+    }
+  }
+
+  for (const sgl of SAGLAYICILAR) {
+    if (!kayitliOfisler.has(sgl) || engelliSaglayici.has(sgl)) continue;
+    if (mevcutCihazSurum < 44) continue;
+    const oncekiFarkliBayrak = Array.isArray(oldFlags) && oldFlags.some((f) => f && f.k === "farkli_hesap_" + sgl);
+    const ozetDegisti = !!(eskiHesaplar[sgl] && cihazHesaplar[sgl] && eskiHesaplar[sgl] !== cihazHesaplar[sgl]);
+    const ayniOzet = !!(eskiHesaplar[sgl] && cihazHesaplar[sgl] && eskiHesaplar[sgl] === cihazHesaplar[sgl]);
+    const epDegisti = !ayniOzet && !!(eskiEpostalar[sgl] && cihazEpostalar[sgl] && eskiEpostalar[sgl] !== cihazEpostalar[sgl]);
+    if (oncekiFarkliBayrak || ozetDegisti || epDegisti) {
+      cihazGecis[sgl] = Math.max(Number(row.last_seen) || 0, now - 300);
+    }
+  }
+
+  const kabulRowsE = engelliSaglayici.size ? rowsV.filter((r) => !engelliSaglayici.has(saglayiciOf(r.model))) : rowsV;
+  const kabulDilimE = engelliSaglayici.size ? dilimV.filter((r) => !engelliSaglayici.has(saglayiciOf(r.model))) : dilimV;
+  const fableTemiz = fableKesimUygula(kabulRowsE, kabulDilimE, prevH.results);
+  const { rows: kabulRowsV, dilim: kabulDilimV } = cihazGecisKesimUygula(
+    fableTemiz.rows,
+    fableTemiz.dilim,
+    prevH.results,
+    cihazGecis,
+    Array.isArray(body.m) && body.m.length > 0
+  );
+
+  const vkey = (v) => v.join(",");
+  const eskiH = new Map(prevH.results.map((r) => [`${r.hour}|${r.model}|${r.sid}`, vkey([r.input, r.output, r.cw5m, r.cw1h, r.cr, r.messages])]));
+  const eski5 = new Map(prev5.results.map((r) => [`${r.bucket}|${r.model}|${r.sid}`, vkey([r.input, r.output, r.cw5m, r.cw1h, r.cr, r.messages])]));
+
+  // Devir eşlemesi (sürüm 15+) ve önbellek yenilenme bildirimi (sürüm 43+):
+  // azalma kontrolünden önce çözülür ki devam ettirilen sohbetler (eskiSid -> kokSid) tek oturum olarak izlensin.
+  const gonderilenSid = new Set(kabulRowsV.map((r) => r.sid).concat(kabulDilimV.map((r) => r.sid)));
+  const eskiSidler = [];
+  const gecerliCiftler = []; // gonderilenSid filtresinden bağımsız: tüm geçerli [eski, kök] çiftleri
+  const devirMap = new Map();
+  if (body.dv && typeof body.dv === "object" && !Array.isArray(body.dv)) {
+    const girdiler = Object.entries(body.dv);
+    if (girdiler.length > 0 && girdiler.length <= 200) {
+      for (const [eski, kok] of girdiler) {
+        if (typeof kok === "string" && SID_RE.test(eski) && SID_RE.test(kok) && eski !== kok) {
+          gecerliCiftler.push([eski, kok]);
+          devirMap.set(eski, kok);
+          if (!gonderilenSid.has(eski)) eskiSidler.push(eski);
+        }
+      }
+    }
+  }
+  const efektifSid = (sid) => {
+    const s = sid || "";
+    return devirMap.get(s) || s;
+  };
+  const onbellekYenilendiSet = new Set();
+  if (Array.isArray(body.oy)) {
+    for (const x of body.oy.slice(0, 5)) {
+      if (typeof x === "string" && SAGLAYICILAR.includes(x)) onbellekYenilendiSet.add(x);
+    }
   }
 
   // Kontrol bulguları: yalnızca izinli, kayıtlı olduğu ve ortak hesapla kullandığı ofislerin bulguları geçerlidir.
   // Farklı kişisel hesap kullanımı şüpheli/dikkat sayılmaz (s: "b" = bilgi).
+  // v43 öncesi istemciler zaten sunucuya gönderilmiş oturumların silinmesini de silinen_* ("s") olarak bildirebildiği için
+  // v43'e otomatik güncellenene kadar bu bildirimler dikkat ("d") seviyesine indirilir ve yapışkan tutulmaz.
   const cflags = [];
   const yeniYapiskan = [];
+  const kuculenSaglayiciSet = new Set();
   if (Array.isArray(body.c)) {
     for (const f of body.c.slice(0, 20)) {
       if (f && /^[a-z0-9_]{1,32}$/.test(f.k) && (f.s === "s" || f.s === "d") && typeof f.t === "string") {
         const p = bayrakSaglayici(f.k);
-        if (p && (!izinliSet.has(p) || !kayitliOfisler.has(p) || engelliSaglayici.has(p))) continue;
-        const temiz = { k: f.k, s: f.s, t: f.t.slice(0, 140) };
+        if (p && (!kayitliOfisler.has(p) || engelliSaglayici.has(p))) continue;
+        const seviye = clientVer < 43 && f.k.startsWith("silinen_") && f.s === "s" ? "d" : f.s;
+        const temiz = { k: f.k, s: seviye, t: f.t.slice(0, 140) };
         cflags.push(temiz);
-        if ((f.k.startsWith("silinen_") || f.k.startsWith("kuculen_")) && f.s === "s") {
+        if (f.k.startsWith("kuculen_") && seviye === "s" && p) kuculenSaglayiciSet.add(p);
+        if ((f.k.startsWith("silinen_") || f.k.startsWith("kuculen_")) && seviye === "s") {
           yeniYapiskan.push({ ...temiz, at: now });
         }
       }
     }
   }
+
+  // Önceden gönderilmiş AKTİF oturumların (sid) aynı saatte sonradan azalması:
+  // - Tamamlanıp yerelde silinen eski sohbetlerin (gönderimde artık yer almayan sid'ler) satırları usage_h tablosunda
+  //   kalıcı olarak korunduğu için kota kaybı yaratmaz ve sahte azalan_* uyarısı üretmez.
+  // - Gönderimde hâlâ yer alan bir oturumun (efektifSid) geçmiş saat toplamı düşerse usage_h monotonik olarak korunur
+  //   (eski yüksek değer ezilmez); önbellek sıfırlanarak veya mühürsüz istemciyle kırpma yapıldıysa azalan_* işaretlenir.
+  const lostBySgl = { claude: 0, chatgpt: 0, gemini: 0 };
+  const azalanGrupSet = new Set();
+  const azalanGrupVar = { claude: false, chatgpt: false, gemini: false };
+  const winFrom = Math.floor(now / 3600) * 3600 - 7 * 86400;
+  const tokOf = (v) => v[0] + v[1] + v[2] + v[3] + v[4]; // mesaj sayısı hariç
+  const anomaliModelAnahtari = (model) => {
+    const t = tabanAd(model);
+    return t.startsWith("agy-") ? "agy-*" : t;
+  };
+  const aktifSidSet = new Set();
+  for (const r of kabulRowsV) aktifSidSet.add(efektifSid(r.sid));
+  for (const r of kabulDilimV) aktifSidSet.add(efektifSid(r.sid));
+
+  const incGrupTok = new Map();
+  for (const r of kabulRowsV) {
+    const k = `${r.h}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`;
+    incGrupTok.set(k, (incGrupTok.get(k) || 0) + tokOf(r.vals));
+  }
+  const prevGrupTok = new Map();
+  for (const r of prevH.results) {
+    const sgl = saglayiciOf(r.model);
+    if (!kayitliOfisler.has(sgl) || (r.sid && r.sid.startsWith("manuel:")) || engelliSaglayici.has(sgl) || fableKesilmisSatir(r.model, r.hour)) continue;
+    const efSid = efektifSid(r.sid);
+    if (!aktifSidSet.has(efSid)) continue;
+    const k = `${r.hour}|${efSid}|${anomaliModelAnahtari(r.model)}`;
+    prevGrupTok.set(k, (prevGrupTok.get(k) || 0) + tokOf([r.input, r.output, r.cw5m, r.cw1h, r.cr]));
+  }
+  for (const [k, tok] of prevGrupTok) {
+    const now_ = incGrupTok.get(k) || 0;
+    if (now_ < tok) {
+      azalanGrupSet.add(k);
+      const ilkAyrac = k.indexOf("|");
+      const ikinciAyrac = k.indexOf("|", ilkAyrac + 1);
+      const saat = Number(k.slice(0, ilkAyrac));
+      const modelAd = k.slice(ikinciAyrac + 1);
+      const sgl = saglayiciOf(modelAd);
+      azalanGrupVar[sgl] = true;
+      if (
+        saat >= winFrom &&
+        tok - now_ > 25_000 &&
+        now_ < tok * 0.85 &&
+        (!muhur.muhurlu || clientVer < 40 || onbellekYenilendiSet.has(sgl) || kuculenSaglayiciSet.has(sgl))
+      ) {
+        lostBySgl[sgl] = (lostBySgl[sgl] || 0) + (tok - now_);
+      }
+    }
+  }
+  const azalan5GrupSet = new Set();
+  const inc5GrupTok = new Map();
+  for (const r of kabulDilimV) {
+    const k = `${r.t}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`;
+    inc5GrupTok.set(k, (inc5GrupTok.get(k) || 0) + tokOf(r.vals));
+  }
+  const prev5GrupTok = new Map();
+  for (const r of prev5.results) {
+    const sgl = saglayiciOf(r.model);
+    if (!kayitliOfisler.has(sgl) || (r.sid && r.sid.startsWith("manuel:")) || engelliSaglayici.has(sgl) || fableKesilmisSatir(r.model, r.bucket)) continue;
+    const efSid = efektifSid(r.sid);
+    if (!aktifSidSet.has(efSid)) continue;
+    const k = `${r.bucket}|${efSid}|${anomaliModelAnahtari(r.model)}`;
+    prev5GrupTok.set(k, (prev5GrupTok.get(k) || 0) + tokOf([r.input, r.output, r.cw5m, r.cw1h, r.cr]));
+  }
+  for (const [k, tok] of prev5GrupTok) {
+    if ((inc5GrupTok.get(k) || 0) < tok) {
+      azalan5GrupSet.add(k);
+    }
+  }
+
   const sflags = [];
   const saatFarki = Math.abs(now - ts);
-  if (saatFarki > 240) {
-    sflags.push({ k: "saat", s: "s", t: `Bilgisayar saati sunucudan ${saatFarki} sn farklı: sistem saatiyle oynanmış olabilir` });
-  } else if (saatFarki > 120) {
+  if (saatFarki > 120) {
     sflags.push({ k: "saat", s: "d", t: `Bilgisayar saati sunucudan ${saatFarki} sn farklı` });
   }
   for (const sgl of SAGLAYICILAR) {
-    if (!izinliSet.has(sgl) || !kayitliOfisler.has(sgl) || engelliSaglayici.has(sgl)) continue;
+    if (!kayitliOfisler.has(sgl) || engelliSaglayici.has(sgl)) continue;
     const ad = SAGLAYICI_AD[sgl] || sgl;
     const kod = "azalan_" + sgl;
     const kayip = lostBySgl[sgl] || 0;
     const koru = oldFlags.find((f) => (f.k === kod || (sgl === "claude" && f.k === "azalan")) && f.at && now - f.at < 48 * 3600);
     if (kayip > 0) {
       const bin = Math.max(1, Math.round(kayip / 1000));
-      sflags.push({ k: kod, s: "s", at: now, t: `${ad} ofisinde önceden gönderilmiş kayıtlardan ${bin} bin token eksildi: kayıt dosyaları silinmiş ya da değiştirilmiş olabilir` });
+      sflags.push({ k: kod, s: "s", at: now, t: `${ad} ofisinde önceden gönderilmiş aktif oturum kayıtlarından ${bin} bin token eksildi: kayıt dosyaları kırpılmış ya da değiştirilmiş olabilir` });
     } else if (koru) {
       sflags.push({ ...koru, k: kod });
     }
@@ -1944,15 +2894,26 @@ async function handleIngest(req, env, ctx) {
       if (yeni) sflags.push(yeni);
       else {
         const yKoru = oldFlags.find((f) => f.k === yKod && f.at && now - f.at < 48 * 3600);
-        if (yKoru) sflags.push(yKoru);
+        if (yKoru) {
+          if (onek === "kuculen_" && !azalanGrupVar[sgl] && aktifSidSet.size > 0) continue;
+          sflags.push(yKoru);
+        }
       }
     }
   }
   for (const sgl of engelliSaglayici) {
     const ad = SAGLAYICI_AD[sgl] || sgl;
     const kilitli = kilitMap.get(sgl) || { ozet: "", eposta: "" };
-    const gelenAd = gelenEposta[sgl] || cihazEpostalar[sgl] || (gelenHesap[sgl] ? "#" + gelenHesap[sgl].slice(0, 8) : "ayrı hesap");
     const ortakAd = kilitli.eposta || (kilitli.ozet ? "#" + kilitli.ozet.slice(0, 8) : "ortak hesap");
+    if (kimliksizEngelli.has(sgl)) {
+      sflags.push({
+        k: "farkli_hesap_" + sgl,
+        s: "b",
+        t: `Ayrı ${ad} hesabı (hesap doğrulanmadı): ortak hesap (${ortakAd}) dışında olduğu için ortak kotaya dahil edilmedi`,
+      });
+      continue;
+    }
+    const gelenAd = gelenEposta[sgl] || cihazEpostalar[sgl] || (cihazHesaplar[sgl] ? "#" + cihazHesaplar[sgl].slice(0, 8) : "ayrı hesap");
     sflags.push({
       k: "farkli_hesap_" + sgl,
       s: "b",
@@ -1971,14 +2932,38 @@ async function handleIngest(req, env, ctx) {
   const eskiMudahale = oldFlags.find((f) => f && f.k === "mudahale_istemci" && f.at && now - f.at < 48 * 3600);
   if (eskiMudahale) sflags.push(eskiMudahale);
   const gelenCalisanPaket = muhur.muhurlu ? muhur.paket : "";
-  const yazilacak = [
-    ...yeniKilitStmts,
-    env.DB.prepare("UPDATE devices SET client_ver = ?, os = COALESCE(?, os), flags = ?, srv_flags = ?, bildirim_son = MAX(bildirim_son, ?), hesaplar = ?, hesap_eposta = ?, calisan_paket = ? WHERE id = ?")
-      .bind(clientVer, osAdi, JSON.stringify(cflags), JSON.stringify(sflags), bs === null ? 0 : bs, JSON.stringify(cihazHesaplar), JSON.stringify(cihazEpostalar), gelenCalisanPaket, device),
-  ];
+  const yeniFlagsJson = JSON.stringify(cflags);
+  const yeniSrvFlagsJson = JSON.stringify(sflags);
+  const yeniHesaplarJson = JSON.stringify(cihazHesaplar);
+  const yeniEpostalarJson = JSON.stringify(cihazEpostalar);
+  const yeniGecisJson = JSON.stringify(cihazGecis);
+  const farkliHesapImzasi = (bayraklar) =>
+    SAGLAYICILAR.filter((s) => bayraklar.some((f) => f && f.k === "farkli_hesap_" + s)).join();
+  if (farkliHesapImzasi(oldFlags) !== farkliHesapImzasi(sflags)) asimUyelikDegisti = true;
+  const yeniBildirimSon = Math.max(Number(row.bildirim_son) || 0, bs === null ? 0 : bs);
+  const yeniOs = osAdi || row.os || "";
+  const cihazMetaDegisti =
+    (Number(row.client_ver) || 0) !== clientVer ||
+    (row.os || "") !== yeniOs ||
+    (row.flags || "[]") !== yeniFlagsJson ||
+    (row.srv_flags || "[]") !== yeniSrvFlagsJson ||
+    (Number(row.bildirim_son) || 0) !== yeniBildirimSon ||
+    (row.hesaplar || "{}") !== yeniHesaplarJson ||
+    (row.hesap_eposta || "{}") !== yeniEpostalarJson ||
+    (row.hesap_gecis || "{}") !== yeniGecisJson ||
+    (row.calisan_paket || "") !== gelenCalisanPaket;
+  const yazilacak = [...yeniKilitStmts];
+  if (cihazMetaDegisti) {
+    yazilacak.push(
+      env.DB.prepare("UPDATE devices SET client_ver = ?, os = COALESCE(?, os), flags = ?, srv_flags = ?, bildirim_son = MAX(bildirim_son, ?), hesaplar = ?, hesap_eposta = ?, hesap_gecis = ?, calisan_paket = ? WHERE id = ?")
+        .bind(clientVer, osAdi, yeniFlagsJson, yeniSrvFlagsJson, bs === null ? 0 : bs, yeniHesaplarJson, yeniEpostalarJson, yeniGecisJson, gelenCalisanPaket, device)
+    );
+  }
+  let usageHSilindi = false;
   // Sid'siz eski satırlar (eski istemciler): istemci bu pencereyi etiketli olarak yeniden gönderir; çift sayılmasın diye silinir
-  if (kabulRowsV.some((r) => r.sid) && prevH.results.some((r) => r.sid === "")) {
+  if (kabulRowsV.some((r) => r.sid) && prevH.results.some((r) => r.hour >= pencereBasi && r.sid === "")) {
     yazilacak.push(env.DB.prepare("DELETE FROM usage_h WHERE device_id = ? AND sid = '' AND hour >= ?").bind(device, pencereBasi));
+    usageHSilindi = true;
   }
   if (kabulDilimV.some((r) => r.sid) && prev5.results.some((r) => r.sid === "")) {
     yazilacak.push(env.DB.prepare("DELETE FROM usage_5m WHERE device_id = ? AND sid = '' AND bucket >= ?").bind(device, dilimBasi));
@@ -1998,11 +2983,13 @@ async function handleIngest(req, env, ctx) {
     for (const p of prevH.results) {
       if (!p.model.startsWith("agy-") || (p.sid && p.sid.startsWith("manuel:")) || fableKesilmisSatir(p.model, p.hour)) continue;
       if (gelenAnahtarSet.has(`${p.hour}|${p.model}|${p.sid}`)) continue;
+      if (azalanGrupSet.has(`${p.hour}|${efektifSid(p.sid)}|${anomaliModelAnahtari(p.model)}`)) continue;
       if ((p.sid && gelenSidSet.has(p.sid)) || (!p.sid && tabanAd(p.model) === "agy-gemini" && gelenSpesifikAgySaatSet.has(p.hour))) {
         yazilacak.push(
           env.DB.prepare("DELETE FROM usage_h WHERE device_id = ? AND hour = ? AND model = ? AND sid = ?")
             .bind(device, p.hour, p.model, p.sid)
         );
+        usageHSilindi = true;
       }
     }
   }
@@ -2019,6 +3006,9 @@ async function handleIngest(req, env, ctx) {
     for (const p of prev5.results) {
       if (!p.model.startsWith("agy-") || fableKesilmisSatir(p.model, p.bucket)) continue;
       if (gelenDilimAnahtarSet.has(`${p.bucket}|${p.model}|${p.sid}`)) continue;
+      const efSid = efektifSid(p.sid);
+      const mAd = anomaliModelAnahtari(p.model);
+      if (azalan5GrupSet.has(`${p.bucket}|${efSid}|${mAd}`) || azalanGrupSet.has(`${Math.floor(p.bucket / 3600) * 3600}|${efSid}|${mAd}`)) continue;
       if ((p.sid && gelenDilimSidSet.has(p.sid)) || (tabanAd(p.model) === "agy-gemini" && gelenSpesifikAgyDilimVar)) {
         yazilacak.push(
           env.DB.prepare("DELETE FROM usage_5m WHERE device_id = ? AND bucket = ? AND model = ? AND sid = ?")
@@ -2027,55 +3017,46 @@ async function handleIngest(req, env, ctx) {
       }
     }
   }
-  // Devir eşlemesi (sürüm 15+): devam ettirilen sohbetlerin eski sid'li satırları kök sid altında yeniden gönderilir;
-  // çift sayılmasın diye bu pencerede eski sid'li satırlar silinir. Geçersiz dv yok sayılır (istek reddedilmez).
-  // Silme yeni satırların yazılmasından önce, aynı batch'in başında çalışır.
-  // Hariç tutma kararı sohbete aittir: etiket köke taşınınca karar da taşınır. Eski sid hariçteyse kök sid de hariç
-  // listesine eklenir (aksi halde hariç tutulan sohbetin devamı kök altında sayılmaya başlardı). İstemci zaten istediği
-  // sid'i bildirebildiği için bu yeni bir yetki vermez; mevcut satırlar ezilmez (DO NOTHING).
-  const gonderilenSid = new Set(kabulRowsV.map((r) => r.sid).concat(kabulDilimV.map((r) => r.sid)));
-  const eskiSidler = [];
-  const gecerliCiftler = []; // gonderilenSid filtresinden bağımsız: tüm geçerli [eski, kök] çiftleri
-  if (body.dv && typeof body.dv === "object" && !Array.isArray(body.dv)) {
-    const girdiler = Object.entries(body.dv);
-    if (girdiler.length > 0 && girdiler.length <= 200) {
-      for (const [eski, kok] of girdiler) {
-        if (typeof kok === "string" && SID_RE.test(eski) && SID_RE.test(kok) && eski !== kok) {
-          gecerliCiftler.push([eski, kok]);
-          if (!gonderilenSid.has(eski)) eskiSidler.push(eski);
-        }
-      }
-    }
-  }
-  // Hariç devri: ek okuma yalnızca dv doluysa
+  // Hariç devri: tek hafif sorguyla mevcut hariçleri alıp yalnızca yeni kökleri ekle
   if (gecerliCiftler.length > 0) {
-    const kokOf = new Map(gecerliCiftler);
-    const eskiler = [...kokOf.keys()];
+    const { results: mevcutHaricler } = await env.DB.prepare("SELECT sid FROM haric WHERE device_id = ?")
+      .bind(device).all();
+    const mevcutHaricSet = new Set((mevcutHaricler || []).map((r) => r.sid));
     const haricKokler = new Set();
-    for (let i = 0; i < eskiler.length; i += 90) {
-      const parca = eskiler.slice(i, i + 90);
-      const { results } = await env.DB.prepare(`SELECT sid FROM haric WHERE device_id = ? AND sid IN (${parca.map(() => "?").join(",")})`)
-        .bind(device, ...parca).all();
-      for (const r of results) haricKokler.add(kokOf.get(r.sid));
+    for (const [eski, kok] of gecerliCiftler) {
+      if (mevcutHaricSet.has(eski) && !mevcutHaricSet.has(kok)) haricKokler.add(kok);
     }
     for (const kok of haricKokler) {
       yazilacak.push(env.DB.prepare("INSERT INTO haric (device_id, sid, added_at, note) VALUES (?,?,?,?) ON CONFLICT(device_id, sid) DO NOTHING")
         .bind(device, kok, now, "devam eden sohbetten devralındı"));
     }
   }
-  // D1: ifade başına en çok 100 bağlı değişken; 90'ar sid'lik parçalarla tek ifadede toplanır
-  for (let i = 0; i < eskiSidler.length; i += 90) {
-    const parca = eskiSidler.slice(i, i + 90);
-    const yer = parca.map(() => "?").join(",");
-    yazilacak.push(env.DB.prepare(`DELETE FROM usage_h WHERE device_id = ? AND hour >= ? AND sid IN (${yer})`).bind(device, pencereBasi, ...parca));
-    yazilacak.push(env.DB.prepare(`DELETE FROM usage_5m WHERE device_id = ? AND bucket >= ? AND sid IN (${yer})`).bind(device, dilimBasi, ...parca));
+  // Eski sid'li satırları körlemesine IN(...) taramasıyla değil, bellekteki prevH/prev5 içinden tam PK ile sil
+  if (eskiSidler.length > 0) {
+    const eskiSidKume = new Set(eskiSidler);
+    for (const p of prevH.results) {
+      if (p.hour >= pencereBasi && eskiSidKume.has(p.sid)) {
+        if (azalanGrupSet.has(`${p.hour}|${efektifSid(p.sid)}|${anomaliModelAnahtari(p.model)}`)) continue;
+        yazilacak.push(
+          env.DB.prepare("DELETE FROM usage_h WHERE device_id = ? AND hour = ? AND model = ? AND sid = ?")
+            .bind(device, p.hour, p.model, p.sid)
+        );
+        usageHSilindi = true;
+      }
+    }
+    for (const p of prev5.results) {
+      if (eskiSidKume.has(p.sid)) {
+        const efSid = efektifSid(p.sid);
+        const mAd = anomaliModelAnahtari(p.model);
+        if (azalan5GrupSet.has(`${p.bucket}|${efSid}|${mAd}`) || azalanGrupSet.has(`${Math.floor(p.bucket / 3600) * 3600}|${efSid}|${mAd}`)) continue;
+        yazilacak.push(
+          env.DB.prepare("DELETE FROM usage_5m WHERE device_id = ? AND bucket = ? AND model = ? AND sid = ?")
+            .bind(device, p.bucket, p.model, p.sid)
+        );
+      }
+    }
   }
-  // 14 saatten eski 5-dakikalık dilimleri saatte bir temizle (/api/hafta son 12 saati, gönderim son 4 saati kullanır)
-  if (now % 3600 < 300) {
-    yazilacak.push(env.DB.prepare("DELETE FROM usage_5m WHERE device_id = ? AND bucket < ?").bind(device, now - 14 * 3600));
-  }
-
-  const lim = !izinliSet.has("claude") || body.l === undefined || clientVer < LIMIT_MIN_SURUM || engelliSaglayici.has("claude") ? null : limitOkumaV(body.l, now);
+  const lim = !kayitliOfisler.has("claude") || body.l === undefined || clientVer < LIMIT_MIN_SURUM || engelliSaglayici.has("claude") ? null : limitOkumaV(body.l, now);
   if (lim && clientVer < 27) delete lim.r["seven_day.resets_at"];
   if (!gelenHaftaReset.claude && lim && Number.isFinite(lim.r["seven_day.resets_at"]) && lim.r["seven_day.resets_at"] <= lim.t + 10 * 86400) {
     const sr = sonrakiHaftaSn(lim.r["seven_day.resets_at"], now);
@@ -2084,7 +3065,7 @@ async function handleIngest(req, env, ctx) {
   const kabulPlim = {};
   if (body.lp && typeof body.lp === "object" && !Array.isArray(body.lp) && clientVer >= 18) {
     for (const sgl of ["chatgpt", "gemini"]) {
-      if (!izinliSet.has(sgl) || engelliSaglayici.has(sgl) || body.lp[sgl] === undefined) continue;
+      if (!kayitliOfisler.has(sgl) || engelliSaglayici.has(sgl) || body.lp[sgl] === undefined) continue;
       const plim = limitOkumaV(body.lp[sgl], now);
       if (!plim) continue;
       if (sgl === "gemini" && clientVer < 29) delete plim.r["seven_day.resets_at"];
@@ -2095,7 +3076,7 @@ async function handleIngest(req, env, ctx) {
       }
     }
   }
-  if (izinliSet.has("gemini") && !engelliSaglayici.has("gemini")) {
+  if (kayitliOfisler.has("gemini") && !engelliSaglayici.has("gemini")) {
     const temizG = geminiPlimVeResetTemizle(kabulPlim.gemini || null, gelenHaftaReset.gemini || 0, clientVer, now);
     if (temizG.plim) kabulPlim.gemini = temizG.plim;
     else delete kabulPlim.gemini;
@@ -2105,25 +3086,55 @@ async function handleIngest(req, env, ctx) {
     delete gelenHaftaReset.gemini;
   }
   // Diskten okunan haftalık sıfırlama zamanı: yalnızca izinli, kayıtlı olduğu ofiste ve ortak hesabı kullanan cihazlar güncelleyebilir
+  let otoResetDegisti = false;
   for (const sgl of SAGLAYICILAR) {
     const yeniReset = gelenHaftaReset[sgl];
-    if (!yeniReset || !izinliSet.has(sgl) || !kayitliOfisler.has(sgl) || engelliSaglayici.has(sgl)) continue;
+    if (!yeniReset || !kayitliOfisler.has(sgl) || engelliSaglayici.has(sgl)) continue;
     const mevcutOto = otoMap.get(sgl);
-    const degisti = !mevcutOto || Math.abs((mevcutOto.reset_at || 0) - yeniReset) >= 60 || now - (mevcutOto.okundu_at || 0) >= 3600;
+    const resetDegisti = !mevcutOto || Math.abs((mevcutOto.reset_at || 0) - yeniReset) >= 60;
+    const okunduYenile = now - ((mevcutOto && mevcutOto.okundu_at) || 0) >= 21600;
     otoMap.set(sgl, { reset_at: yeniReset, okundu_at: now, cihaz_id: device });
-    if (degisti) {
+    if (resetDegisti || okunduYenile) {
       yazilacak.push(
         env.DB.prepare(
           `INSERT INTO oto_hafta_sifirlama (saglayici, reset_at, okundu_at, cihaz_id) VALUES (?,?,?,?)
            ON CONFLICT(saglayici) DO UPDATE SET reset_at = excluded.reset_at, okundu_at = excluded.okundu_at, cihaz_id = excluded.cihaz_id`
         ).bind(sgl, yeniReset, now, device)
       );
-      const yeniHs = weekStartSaglayici(now, sistemAyar, otoMap, sgl);
-      yazilacak.push(sgl === "claude" ? limitLogYenile(env, yeniHs) : saglayiciLimitLogYenile(env, sgl, yeniHs));
+      if (resetDegisti) {
+        otoResetDegisti = true;
+        otoSifirlamaBellek = { t: 0, map: null };
+        const yeniHs = weekStartSaglayici(now, sistemAyar, otoMap, sgl);
+        if (sgl === "claude") {
+          // Yeni sıfırlama saati öğrenildiğinde bu haftada resets_at olmadan yazılmış okumaları yeni sıfırlama zamanına hizala
+          yazilacak.push(
+            env.DB.prepare(
+              `UPDATE limit_gecmis SET w_reset = ?
+                WHERE t >= ? AND t < ? AND device_id != '' AND device_id != 'fable'
+                  AND w_pct IS NOT NULL AND ham NOT LIKE '%seven_day.resets_at%'`
+            ).bind(yeniReset, yeniHs, yeniHs + WEEK)
+          );
+        }
+        const yeniKullanimAlt = etkinDonemAltSinir(sistemAyar, sgl, yeniHs, yeniHs + WEEK);
+        const yeniEkTaban = Math.max(saglayiciTabanOf(sistemAyar, sgl, yeniHs), yeniKullanimAlt > yeniHs ? yeniKullanimAlt : 0);
+        yazilacak.push(
+          sgl === "claude"
+            ? limitLogYenile(env, yeniHs, yeniEkTaban)
+            : saglayiciLimitLogYenile(env, sgl, yeniHs, yeniEkTaban)
+        );
+      }
     }
   }
 
-  await env.DB.batch(yazilacak);
+  const onbellekYazilacak = yazilacak.length > 0;
+  // 8 günden eski 5-dakikalık dilimleri saatte en fazla bir kez temizle (marjinal kota dağıtımı tam hafta + 1 gün saklar)
+  const simdikiSaatNo = Math.floor(now / 3600);
+  if (now % 3600 < 300 && sonDilimTemizlikSaat.get(device) !== simdikiSaatNo) {
+    if (sonDilimTemizlikSaat.size > 500) sonDilimTemizlikSaat.clear();
+    sonDilimTemizlikSaat.set(device, simdikiSaatNo);
+    yazilacak.push(env.DB.prepare("DELETE FROM usage_5m WHERE device_id = ? AND bucket < ?").bind(device, now - 8 * 86400));
+  }
+  if (yazilacak.length > 0) await env.DB.batch(yazilacak);
 
   // Tüm kayıtlı bilgisayarlar hedef mühürlü sürüme (>=40 ve güncel sürüme) geçtiği anda kilidi otomatik devreye al:
   const sSurum = sonSurumOf();
@@ -2144,22 +3155,50 @@ async function handleIngest(req, env, ctx) {
   // Geçersizse gönderim yine de kabul edilir.
   // Sürüm 17+: yalnızca Claude masaüstü uygulamasının kendi dosyasından okunan değer kabul edilir.
   // Eski sürümler durum satırından ya da kullanım adresinden okuyordu (eski/yanlış değer gelebiliyordu): yok sayılır.
+  let limitYazildi = false;
   if (lim) {
     const hs = weekStartSaglayici(lim.t, sistemAyar, otoMap, "claude");
     const s = satirOf(lim, hs + WEEK);
     if (s.w_pct !== null || s.h_pct !== null) {
-      const son = await env.DB.prepare("SELECT t, w_pct, w_reset, h_pct, h_reset FROM limit_gecmis WHERE device_id = ? ORDER BY t DESC LIMIT 1").bind(device).first();
-      if (yeniSatirMi(son, s)) {
+      const son = await env.DB.prepare("SELECT t, w_pct, w_reset, h_pct, h_reset, ham FROM limit_gecmis WHERE device_id = ? ORDER BY t DESC LIMIT 1").bind(device).first();
+      if (yeniSatirMi(son, s, true)) {
+        limitYazildi = true;
+        const hamStr = JSON.stringify(lim.r);
         const ls = [
-          env.DB.prepare("INSERT OR IGNORE INTO limit_gecmis (device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?,?,?,?,?,?,?)")
-            .bind(device, s.t, s.w_pct, s.w_reset, s.h_pct, s.h_reset, JSON.stringify(lim.r)),
+          env.DB.prepare(
+            `INSERT INTO limit_gecmis (device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?,?,?,?,?,?,?)
+             ON CONFLICT(device_id, t) DO UPDATE SET
+               w_pct = excluded.w_pct,
+               w_reset = excluded.w_reset,
+               h_pct = excluded.h_pct,
+               h_reset = excluded.h_reset,
+               ham = excluded.ham
+             WHERE excluded.ham LIKE '%"kaynak_app":1%'
+               AND limit_gecmis.ham NOT LIKE '%"kaynak_app":1%'
+               AND limit_gecmis.device_id != ''
+               AND limit_gecmis.ham NOT LIKE '%"manual":1%'`
+          ).bind(device, s.t, s.w_pct, s.w_reset, s.h_pct, s.h_reset, hamStr),
           env.DB.prepare(
             `INSERT INTO limit_okuma (id, okundu_at, device_id, ham) VALUES (1,?,?,?)
              ON CONFLICT(id) DO UPDATE SET okundu_at = excluded.okundu_at, device_id = excluded.device_id, ham = excluded.ham
-             WHERE excluded.okundu_at > limit_okuma.okundu_at`
-          ).bind(lim.t, device, JSON.stringify(lim.r)),
+             WHERE (excluded.okundu_at > limit_okuma.okundu_at AND (
+               limit_okuma.okundu_at < ?
+               OR excluded.ham LIKE '%"kaynak_app":1%'
+               OR limit_okuma.ham NOT LIKE '%"kaynak_app":1%'
+               OR excluded.okundu_at - limit_okuma.okundu_at > 1200
+             )) OR (
+               excluded.ham LIKE '%"kaynak_app":1%'
+               AND limit_okuma.ham NOT LIKE '%"kaynak_app":1%'
+               AND limit_okuma.okundu_at < ?
+               AND limit_okuma.okundu_at - excluded.okundu_at <= 1200
+             )`
+          ).bind(lim.t, device, hamStr, hs, hs + WEEK),
         ];
-        if (s.w_pct !== null) ls.push(limitLogYenile(env, hs));
+        if (s.w_pct !== null) {
+          const clAlt = etkinDonemAltSinir(sistemAyar, "claude", hs, hs + WEEK);
+          const clEkTaban = Math.max(saglayiciTabanOf(sistemAyar, "claude", hs), clAlt > hs ? clAlt : 0);
+          ls.push(limitLogYenile(env, hs, clEkTaban));
+        }
         await env.DB.batch(ls);
       }
     }
@@ -2179,18 +3218,30 @@ async function handleIngest(req, env, ctx) {
     const son = await env.DB.prepare("SELECT t, w_pct, w_reset, h_pct, h_reset, ham FROM saglayici_limit_gecmis WHERE saglayici = ? AND device_id = ? ORDER BY t DESC LIMIT 1")
       .bind(sgl, device).first();
     if (yeniSatirMi(son, s) || (son && s.t > son.t && son.ham !== hamStr)) {
+      limitYazildi = true;
       const ls = [
         env.DB.prepare("INSERT OR IGNORE INTO saglayici_limit_gecmis (saglayici, device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?,?,?,?,?,?,?,?)")
           .bind(sgl, device, s.t, s.w_pct, s.w_reset, s.h_pct, s.h_reset, hamStr),
       ];
-      if (s.w_pct !== null) ls.push(saglayiciLimitLogYenile(env, sgl, hs));
+      if (s.w_pct !== null && (!son || son.w_pct !== s.w_pct || son.w_reset !== s.w_reset)) {
+        ls.push(saglayiciLimitLogYenile(env, sgl, hs, sglEkTaban(sistemAyar, sgl, hs)));
+      }
       await env.DB.batch(ls);
     }
   }
 
-  // Yalnızca yeni ya da değişmiş satırlar yazılır
-  const yeniH = kabulRowsV.filter((r) => eskiH.get(`${r.h}|${r.model}|${r.sid}`) !== vkey(r.vals));
-  const yeni5 = kabulDilimV.filter((r) => eski5.get(`${r.t}|${r.model}|${r.sid}`) !== vkey(r.vals));
+  // Yalnızca yeni ya da değişmiş (ve aktif oturum toplamı aşağı çekilmemiş) satırlar yazılır
+  const yeniH = kabulRowsV.filter(
+    (r) =>
+      !azalanGrupSet.has(`${r.h}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`) &&
+      eskiH.get(`${r.h}|${r.model}|${r.sid}`) !== vkey(r.vals)
+  );
+  const yeni5 = kabulDilimV.filter(
+    (r) =>
+      !azalan5GrupSet.has(`${r.t}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`) &&
+      !azalanGrupSet.has(`${Math.floor(r.t / 3600) * 3600}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`) &&
+      eski5.get(`${r.t}|${r.model}|${r.sid}`) !== vkey(r.vals)
+  );
 
   const m5 = yeni5.map((r) => env.DB.prepare(
     `INSERT INTO usage_5m (device_id, bucket, model, sid, input, output, cw5m, cw1h, cr, messages)
@@ -2208,18 +3259,89 @@ async function handleIngest(req, env, ctx) {
   ).bind(device, r.h, r.model, r.sid, ...r.vals, now));
   for (let i = 0; i < m5.length; i += 400) await env.DB.batch(m5.slice(i, i + 400));
   for (let i = 0; i < stmts.length; i += 400) await env.DB.batch(stmts.slice(i, i + 400));
-  okumaOnbellekTemizle(false);
+  if (yeniH.length > 0 && ilkSaatOnbellek.results) {
+    const mevcutIlk = new Map(ilkSaatOnbellek.results.map((x) => [x.model, x.h]));
+    const ilkDegisti = yeniH.some((r) => {
+      const h = mevcutIlk.get(r.model);
+      return h === undefined || r.h < h;
+    });
+    if (ilkDegisti) {
+      ilkSaatOnbellek = { t: 0, results: null };
+      await edgeYollariSil(["ilk-saat"]);
+    }
+  }
+  const hsHaritaGonder = haftaSifirlamaHaritasi(sistemAyar, otoMap, now);
+  const sglCurrentMap = Object.fromEntries(SAGLAYICILAR.map((s) => [s, weekStartFor(now, hsHaritaGonder[s].baz)]));
+  const enKucukCurrent = Math.min(...Object.values(sglCurrentMap));
+  if (usageHSilindi || yeniH.some((r) => r.h < (sglCurrentMap[saglayiciOf(r.model)] ?? enKucukCurrent))) {
+    railGecmisOnbellek.clear();
+    const edge = edgeOnbellekAl();
+    if (edge) {
+      const railUrller = [...edgeYazilanUrller].filter((u) => u.includes("/rail/"));
+      if (railUrller.length) {
+        await Promise.all(
+          railUrller.map((u) => {
+            edgeYazilanUrller.delete(u);
+            return edge.delete(new Request(u, { method: "GET" })).catch(() => false);
+          })
+        );
+      }
+    }
+  }
+  if (stmts.length > 0 || m5.length > 0 || onbellekYazilacak || limitYazildi || otoResetDegisti) {
+    haftaYanitOnbellek.clear();
+    limitAnalizOnbellek.clear();
+    await edgeHaftaAnahtarlariSil(sistemAyar, otoMap, now);
+  }
+  if (asimUyelikDegisti) {
+    asimOnbellekTemizle();
+    await edgeYollariSil(
+      SAGLAYICILAR.map((sgl) => {
+        const wkS = weekStartSaglayici(now, sistemAyar, otoMap, sgl);
+        const altS = etkinDonemAltSinir(sistemAyar, sgl, wkS, wkS + WEEK);
+        return `asim/${sgl}/${wkS}/${altS}`;
+      })
+    );
+  }
   // bildirimler (sürüm 14+; eskiler yok sayar): tek küçük okuma. Eşik = istemcinin bildirdiği ile sunucudaki kaydın büyüğü (tekrar gösterimi önler)
   const esik = Math.max(bs === null ? 0 : bs, (old && old.bildirim_son) || 0);
   const { results: bild } = await env.DB.prepare("SELECT id, baslik, metin FROM bildirimler WHERE id > ? AND bitis > ? ORDER BY id LIMIT 3").bind(esik, now).all();
   await fiyatYukle(env, ctx);
   let asim = null;
-  try { asim = (await asimTablosu(env, now)).get(device) || null; } catch {}
+  const bildirimMod = bildirimModTemizle(row.bildirim_mod);
+  if (bildirimMod !== "kapali") {
+    const saglayicilar = {};
+    let ad = "";
+    for (const sgl of SAGLAYICILAR) {
+      if (!kayitliOfisler.has(sgl) || engelliSaglayici.has(sgl)) continue;
+      try {
+        const hit = (await asimTablosuSaglayici(env, now, sgl)).get(device);
+        if (!hit || (!hit.w && !hit.f)) continue;
+        if (!ad && hit.ad) ad = hit.ad;
+        saglayicilar[sgl] = {
+          ...(hit.w ? { w: hit.w } : {}),
+          ...(hit.f ? { f: hit.f } : {}),
+          ...(hit.wk ? { wk: hit.wk } : {}),
+        };
+      } catch {}
+    }
+    if (Object.keys(saglayicilar).length > 0) {
+      const cl = saglayicilar.claude || null;
+      asim = {
+        ad,
+        mod: bildirimMod,
+        ...(cl && cl.w ? { w: cl.w } : {}),
+        ...(cl && cl.f ? { f: cl.f } : {}),
+        ...(cl && cl.wk ? { wk: cl.wk } : {}),
+        saglayicilar,
+      };
+    }
+  }
   return json({ tamam: true, satir: rowsV.length, yazilan: stmts.length + m5.length, b: bild, esik: esikler(FIYAT, now * 1000), asim, paket: etkinPaket });
 }
 
 async function handleKurulumPaket(req, env, url) {
-  const ip = req.headers.get("cf-connecting-ip") || "yok";
+  const ip = ipAnahtari(req);
   if (!(await oranDenetle(env, "kurpaket:" + ip, 30, 60))) {
     return json({ ok: false, paket: "cgm", hata: "çok fazla istek" }, 429);
   }
@@ -2236,9 +3358,13 @@ async function handleKurulumPaket(req, env, url) {
 }
 
 async function handlePair(req, env) {
-  const rawBuf = new Uint8Array(await req.arrayBuffer());
-  let body;
-  try { body = JSON.parse(new TextDecoder().decode(rawBuf)); } catch { return json({ hata: "json" }, 400); }
+  if (!(await oranDenetle(env, "eslestir:" + ipAnahtari(req), 20, 900))) {
+    return json({ hata: "çok fazla deneme" }, 429);
+  }
+  const okunan = await jsonGovdeOku(req, 16384);
+  if (!okunan.ok) return okunan.yanit;
+  const body = okunan.veri;
+  const rawBuf = okunan.bayt;
   const code = String(body.code || "").toUpperCase().trim();
   const secret = String(body.secret || "").trim().toLowerCase();
   const devId = String(body.device_id || req.headers.get("x-device") || "").trim().toLowerCase();
@@ -2282,7 +3408,7 @@ async function handlePair(req, env) {
       const paket = cihazEtkinPaket(korunanIzin);
       await env.DB.prepare("UPDATE devices SET label = ?, secret = ?, uye_id = COALESCE(NULLIF(?, ''), uye_id), izinli_saglayici = ? WHERE id = ?")
         .bind(pc.label, secret, pc.uye_id || "", korunanIzin, devId).run();
-      okumaOnbellekTemizle(true);
+      await onbellekSurumArttir(env);
       return json({ device_id: devId, label: pc.label, izinli_saglayici: paket, paket });
     }
   }
@@ -2293,56 +3419,178 @@ async function handlePair(req, env) {
   await env.DB.prepare(
     "INSERT INTO devices (id, label, secret, created_at, uye_id, bildirim_son, izinli_saglayici) VALUES (?,?,?,?,?,(SELECT COALESCE(MAX(id), 0) FROM bildirimler),?)"
   ).bind(id, pc.label, secret, now, pc.uye_id || "", kaydedilenIzin).run();
-  okumaOnbellekTemizle(true);
+  await onbellekSurumArttir(env);
   return json({ device_id: id, label: pc.label, izinli_saglayici: paket, paket });
 }
 
 // ---------- D1 okuma önbelleği (ücretsiz katman günlük 5M rows_read sınırını korumak için) ----------
 const haftaYanitOnbellek = new Map();
+const limitAnalizOnbellek = new Map();
 let ilkSaatOnbellek = { t: 0, results: null };
-let railGecmisOnbellek = { t: 0, anahtar: "", results: null };
+const railGecmisOnbellek = new Map();
 
 function okumaOnbellekTemizle(gecmisDahil = false) {
-  asimOnbellek = null;
+  asimOnbellekTemizle();
   haftaYanitOnbellek.clear();
+  limitAnalizOnbellek.clear();
   if (gecmisDahil) {
     ilkSaatOnbellek = { t: 0, results: null };
-    railGecmisOnbellek = { t: 0, anahtar: "", results: null };
+    railGecmisOnbellek.clear();
     uyeOfisBellek = { t: 0, map: null };
     otoSifirlamaBellek = { t: 0, map: null };
   }
 }
 
 async function ilkSaatleriGetir(env, now) {
-  if (ilkSaatOnbellek.results && now - ilkSaatOnbellek.t < 3600) return ilkSaatOnbellek.results;
-  const r = await env.DB.prepare("SELECT model, MIN(hour) h FROM usage_v GROUP BY model").all();
-  ilkSaatOnbellek = { t: now, results: r.results || [] };
-  return ilkSaatOnbellek.results;
+  if (ilkSaatOnbellek.results && now - ilkSaatOnbellek.t < 21600) return ilkSaatOnbellek.results;
+  const edgeKayit = await edgeJsonOku("ilk-saat");
+  if (Array.isArray(edgeKayit)) {
+    ilkSaatOnbellek = { t: now, results: edgeKayit };
+    return edgeKayit;
+  }
+  const r = await env.DB.prepare(
+    `WITH RECURSIVE m(model) AS (
+       SELECT MIN(model) FROM usage_h
+       UNION ALL
+       SELECT (SELECT MIN(u.model) FROM usage_h u WHERE u.model > m.model)
+         FROM m WHERE m.model IS NOT NULL
+     )
+     SELECT m.model AS model,
+            (SELECT u.hour FROM usage_h u
+              WHERE u.model = m.model
+                AND NOT EXISTS (SELECT 1 FROM haric x WHERE x.device_id = u.device_id AND x.sid = u.sid)
+              ORDER BY u.hour ASC LIMIT 1) AS h
+       FROM m WHERE m.model IS NOT NULL`
+  ).all();
+  const temiz = (r.results || []).filter((x) => Number.isFinite(x.h));
+  ilkSaatOnbellek = { t: now, results: temiz };
+  await edgeJsonYaz("ilk-saat", temiz, 21600);
+  return temiz;
 }
 
 async function railGecmisGetir(env, baz, from, ustSinir, now) {
   if (from >= ustSinir) return [];
   const anahtar = `${baz}|${from}|${ustSinir}`;
-  if (railGecmisOnbellek.results && railGecmisOnbellek.anahtar === anahtar && now - railGecmisOnbellek.t < 300) {
-    return railGecmisOnbellek.results;
+  const bellek = railGecmisOnbellek.get(anahtar);
+  if (bellek && now - bellek.t < 21600) {
+    return bellek.results;
+  }
+  const edgeYol = `rail/${baz}/${from}/${ustSinir}`;
+  const edgeKayit = await edgeJsonOku(edgeYol);
+  if (Array.isArray(edgeKayit)) {
+    if (railGecmisOnbellek.size > 24) railGecmisOnbellek.clear();
+    railGecmisOnbellek.set(anahtar, { t: now, results: edgeKayit });
+    return edgeKayit;
   }
   const r = await env.DB.prepare(
     `SELECT ((hour - CAST(? AS INTEGER)) / CAST(? AS INTEGER)) AS w, device_id, model,
             SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
        FROM usage_v WHERE hour >= ? AND hour < ? GROUP BY w, device_id, model`
   ).bind(baz, WEEK, from, ustSinir).all();
-  railGecmisOnbellek = { t: now, anahtar, results: r.results || [] };
-  return railGecmisOnbellek.results;
+  const rows = r.results || [];
+  if (railGecmisOnbellek.size > 24) railGecmisOnbellek.clear();
+  railGecmisOnbellek.set(anahtar, { t: now, results: rows });
+  await edgeJsonYaz(edgeYol, rows, 21600);
+  return rows;
+}
+
+const EPOSTA_MASK_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+function epostaMaskele(ep) {
+  const temiz = epostaTemizle(ep);
+  if (!temiz) return "";
+  const [kul, alan] = temiz.split("@");
+  if (!kul || !alan) return "";
+  const gorunen = kul.length <= 2 ? kul[0] + "*" : kul.slice(0, 2) + "***";
+  return `${gorunen}@${alan}`;
+}
+
+function haftaYanitiSuz(veri, erisim, saglayici) {
+  if (!erisim || erisim.admin) return veri;
+  const gor = erisim.gor || new Set();
+  const yon = erisim.yon || new Set();
+  const kendiUyeId = (erisim.kullanici && erisim.kullanici.uye_id) || "";
+  const buOfisYon = yon.has(saglayici);
+
+  const saglayiciOzeti = {};
+  for (const [k, v] of Object.entries(veri.saglayiciOzeti || {})) {
+    if (gor.has(k)) saglayiciOzeti[k] = v;
+  }
+
+  const hesapKilit = {};
+  for (const [k, v] of Object.entries(veri.hesapKilit || {})) {
+    if (!gor.has(k) || !v) continue;
+    hesapKilit[k] = yon.has(k)
+      ? v
+      : { ...v, eposta: epostaMaskele(v.eposta), ozet: v.ozet ? v.ozet.slice(0, 8) : "", cihaz_id: "" };
+  }
+
+  const haftaSifirlama = {};
+  for (const [k, v] of Object.entries(veri.haftaSifirlama || {})) {
+    if (gor.has(k)) haftaSifirlama[k] = yon.has(k) ? v : { ...v, cihazAd: "" };
+  }
+
+  const suzulenCihazlar = [];
+  const gorunenUyeIds = new Set();
+  if (kendiUyeId) gorunenUyeIds.add(kendiUyeId);
+  if (veri.ayar && Array.isArray(veri.ayar.ofisUyeler)) {
+    for (const uId of veri.ayar.ofisUyeler) if (!uId.startsWith("c:")) gorunenUyeIds.add(uId);
+  }
+  for (const d of veri.devices || []) {
+    const kendiMi = !!(kendiUyeId && d.uye_id === kendiUyeId);
+    const kayitliGor = (d.kayitliOfisler || []).filter((s) => gor.has(s));
+    if (!kendiMi && kayitliGor.length === 0) continue;
+    if (d.uye_id) gorunenUyeIds.add(d.uye_id);
+    const hObj = {};
+    const epObj = {};
+    for (const s of SAGLAYICILAR) {
+      if (!gor.has(s)) continue;
+      if (yon.has(s) || kendiMi) {
+        if (d.hesaplar && d.hesaplar[s]) hObj[s] = d.hesaplar[s];
+        if (d.hesapEposta && d.hesapEposta[s]) epObj[s] = d.hesapEposta[s];
+      }
+    }
+    const flags = (d.flags || [])
+      .filter((f) => !f.p || gor.has(f.p))
+      .map((f) => {
+        if (yon.has(f.p || saglayici) || kendiMi) return f;
+        return { ...f, t: String(f.t || "").replace(EPOSTA_MASK_RE, "ayrı hesap") };
+      });
+    suzulenCihazlar.push({
+      ...d,
+      kayitliOfisler: kayitliGor,
+      flags,
+      hesaplar: hObj,
+      hesapEposta: epObj,
+    });
+  }
+
+  const gorunenEtiketSet = new Set(suzulenCihazlar.map((d) => d.label));
+  const muhurDurum = veri.muhurDurum
+    ? { ...veri.muhurDurum, bekleyen: (veri.muhurDurum.bekleyen || []).filter((ad) => gorunenEtiketSet.has(ad)) }
+    : veri.muhurDurum;
+
+  const uyeler = buOfisYon
+    ? veri.uyeler
+    : (veri.uyeler || []).filter((u) => gorunenUyeIds.has(u.id));
+
+  return {
+    ...veri,
+    muhurDurum,
+    saglayiciOzeti,
+    hesapKilit,
+    haftaSifirlama,
+    devices: suzulenCihazlar,
+    uyeler,
+  };
 }
 
 // ---------- okuma ----------
-async function handleWeek(env, url, ctx) {
+async function handleWeek(env, url, ctx, erisim = null) {
   await fiyatYukle(env, ctx);
   const now = Math.floor(Date.now() / 1000);
   const [sistemAyar, otoMap] = await Promise.all([ayarYukle(env), otoSifirlamaGetir(env, now)]);
   const saglayici = saglayiciSec(url.searchParams.get("saglayici"));
   const claudeMu = saglayici === "claude";
-  const sglOk = (r) => saglayiciOf(r.model) === saglayici;
   const hsHarita = haftaSifirlamaHaritasi(sistemAyar, otoMap, now);
   const hsBilgi = hsHarita[saglayici];
   const baz = hsBilgi.baz;
@@ -2352,11 +3600,18 @@ async function handleWeek(env, url, ctx) {
   if (!Number.isSafeInteger(start)) start = current;
   start = weekStartFor(start, baz);
   const end = start + WEEK;
-  const ozetImza = SAGLAYICILAR.map((s) => `${s}:${hsHarita[s].baz}:${hsHarita[s].kaynak}`).join(",");
+  const ozetImza = SAGLAYICILAR.map((s) => `${s}:${hsHarita[s].baz}:${hsHarita[s].kaynak}:${saglayiciKullanimTabanOf(sistemAyar, s)}`).join(",");
   const onbellekAnahtari = `${saglayici}|${start}|${ozetImza}`;
   const onbellekKaydi = haftaYanitOnbellek.get(onbellekAnahtari);
-  if (onbellekKaydi && now - onbellekKaydi.t < 45) {
-    return json({ ...onbellekKaydi.veri, now });
+  if (onbellekKaydi && now - onbellekKaydi.t < 55) {
+    return json(haftaYanitiSuz({ ...onbellekKaydi.veri, now }, erisim, saglayici));
+  }
+  const edgeYol = `hafta/${saglayici}/${start}`;
+  const edgeKayit = await edgeJsonOku(edgeYol);
+  if (edgeKayit && edgeKayit.ozetImza === ozetImza && edgeKayit.veri) {
+    if (haftaYanitOnbellek.size > 24) haftaYanitOnbellek.clear();
+    haftaYanitOnbellek.set(onbellekAnahtari, { t: now, veri: edgeKayit.veri });
+    return json(haftaYanitiSuz({ ...edgeKayit.veri, now }, erisim, saglayici));
   }
 
   const sorguAlt = start === current
@@ -2372,9 +3627,15 @@ async function handleWeek(env, url, ctx) {
   const recentFrom = Math.floor(now / 3600) * 3600 - 47 * 3600;
   const liveFrom = Math.floor(now / 3600) * 3600 - 3600;
   const recentHaftaIcinde = start === current && recentFrom >= sorguAlt;
+  const railSimdikiAlt = Math.max(
+    current,
+    Math.floor(etkinDonemAltSinir(sistemAyar, saglayici, current, current + WEEK) / 3600) * 3600
+  );
+  const now12h = Math.floor(now / 300) * 300 - 143 * 300;
+  const fiveAlt = Math.min(now12h, Math.max(sorguAlt, now - 8 * 86400));
 
   const [devices, railGecmis, railSimdiki, firstList, lim, hourly, recentSorgu, five, uyeler, okuma, ayar, h5rows, fableOkuma, gecmisW, fableW, kilitRows, uyeOfisMap] = await Promise.all([
-    env.DB.prepare("SELECT id, label, created_at, last_seen, client_ver, os, flags, srv_flags, uye_id, hesaplar, hesap_eposta, izinli_saglayici, calisan_paket FROM devices ORDER BY created_at").all(),
+    env.DB.prepare("SELECT id, label, created_at, last_seen, client_ver, os, flags, srv_flags, uye_id, hesaplar, hesap_eposta, izinli_saglayici, calisan_paket, bildirim_mod FROM devices ORDER BY created_at").all(),
     railGecmisGetir(env, baz, railFrom, current, now),
     start === current
       ? Promise.resolve(null)
@@ -2382,13 +3643,13 @@ async function handleWeek(env, url, ctx) {
           `SELECT ((hour - CAST(? AS INTEGER)) / CAST(? AS INTEGER)) AS w, device_id, model,
                   SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
              FROM usage_v WHERE hour >= ? GROUP BY w, device_id, model`
-        ).bind(baz, WEEK, current).all(),
+        ).bind(baz, WEEK, railSimdikiAlt).all(),
     ilkSaatleriGetir(env, now),
     claudeMu
       ? env.DB.prepare("SELECT pct, set_at FROM limit_log WHERE week = ?").bind(start).first()
       : env.DB.prepare("SELECT pct, set_at FROM saglayici_limit_log WHERE saglayici = ? AND week = ?").bind(saglayici, start).first(),
     env.DB.prepare(
-      `SELECT device_id, hour, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr, SUM(messages) messages
+      `SELECT device_id, hour, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr, SUM(messages) messages, MAX(updated_at) AS max_upd
          FROM usage_v WHERE hour >= ? AND hour < ? GROUP BY device_id, hour, model`
     ).bind(sorguAlt, sorguUst).all(),
     recentHaftaIcinde
@@ -2400,7 +3661,7 @@ async function handleWeek(env, url, ctx) {
     env.DB.prepare(
       `SELECT device_id, bucket, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr, SUM(messages) messages
          FROM usage5_v WHERE bucket >= ? GROUP BY device_id, bucket, model`
-    ).bind(Math.floor(now / 300) * 300 - 143 * 300).all(), // grafik: son 6 saat + önceki 6 saat
+    ).bind(fiveAlt).all(), // marjinal kota dağıtımı (8 gün) + grafik (son 6s + önceki 6s)
     env.DB.prepare("SELECT id, ad, created_at FROM uyeler ORDER BY created_at, ad").all(),
     claudeMu
       ? env.DB.prepare("SELECT okundu_at, ham FROM limit_okuma WHERE id = 1").first()
@@ -2408,9 +3669,9 @@ async function handleWeek(env, url, ctx) {
     claudeMu
       ? env.DB.prepare("SELECT limit_taban_t FROM hafta_ayar WHERE week = ?").bind(start).first()
       : Promise.resolve(null),
-    // 5 saatlik pencere: son 6 saatin okumaları (cihaz sayısı x birkaç satır)
+    // 5 saatlik pencere: son 6 saatin okumaları (App öncelikli + aktif 5s pencere)
     claudeMu
-      ? env.DB.prepare("SELECT device_id, t, h_pct, h_reset FROM limit_gecmis WHERE t >= ? AND h_pct IS NOT NULL AND h_reset > ?").bind(now - 6 * 3600, now).all()
+      ? env.DB.prepare("SELECT device_id, t, h_pct, h_reset, ham FROM limit_gecmis WHERE t >= ? AND (h_pct IS NOT NULL OR ham LIKE '%\"kaynak_app\":1%') ORDER BY t DESC LIMIT 300").bind(now - 6 * 3600).all()
       : env.DB.prepare("SELECT device_id, t, h_pct, h_reset, ham FROM saglayici_limit_gecmis WHERE saglayici = ? AND t >= ? ORDER BY t DESC LIMIT 300").bind(saglayici, now - 6 * 3600).all(),
     // Fable yüzdesi panodan elle girilir: bu haftanın en yeni girişi (yalnızca Claude)
     claudeMu
@@ -2418,7 +3679,7 @@ async function handleWeek(env, url, ctx) {
       : Promise.resolve(null),
     // Gün seçimi için: haftanın limit okumaları (o günün sonundaki yüzde) ve Fable / Antigravity okumaları
     claudeMu
-      ? env.DB.prepare("SELECT t, w_pct, w_reset FROM limit_gecmis WHERE t >= ? AND t < ? AND w_pct IS NOT NULL ORDER BY t LIMIT 5000").bind(start, end).all()
+      ? env.DB.prepare("SELECT device_id, t, w_pct, w_reset, ham FROM limit_gecmis WHERE t >= ? AND t < ? AND w_pct IS NOT NULL ORDER BY t LIMIT 5000").bind(start, end).all()
       : env.DB.prepare("SELECT device_id, t, w_pct, w_reset, ham FROM saglayici_limit_gecmis WHERE saglayici = ? AND t >= ? AND t < ? ORDER BY t LIMIT 5000").bind(saglayici, gecmisWAlt, end).all(),
     claudeMu
       ? env.DB.prepare("SELECT t, ham FROM limit_gecmis WHERE t >= ? AND t < ? AND ham LIKE '%fable%' ORDER BY t LIMIT 3000").bind(start, end).all()
@@ -2427,8 +3688,78 @@ async function handleWeek(env, url, ctx) {
     uyeOfisHaritasiGetir(env, now),
   ]);
 
-  // Seçili ofisin kendi [start, end) aralığındaki saatlik satırlar
-  const haftaHourly = hourly.results.filter((r) => r.hour >= start && r.hour < end);
+  const devIds = new Set(devices.results.map((d) => d.id));
+  const cihazAdMap = new Map(devices.results.map((d) => [d.id, d.label]));
+  const ofisCihazHaritasi = { claude: new Set(), chatgpt: new Set(), gemini: new Set() };
+  const ortakCihazSet = new Set();
+  const cihazCiktiListesi = devices.results.map(({ flags, srv_flags, hesaplar, hesap_eposta, izinli_saglayici, calisan_paket, bildirim_mod, ...d }) => {
+    const etkinIzin = cihazEtkinPaket(izinli_saglayici);
+    const kayitli = cihazKayitliOfisler(d.id, d.uye_id, uyeOfisMap, sistemAyar, etkinIzin);
+    for (const s of kayitli) ofisCihazHaritasi[s].add(d.id);
+    let hamF = [];
+    try { hamF = [...JSON.parse(flags || "[]"), ...JSON.parse(srv_flags || "[]")]; } catch {}
+    const farkliSet = new Set();
+    for (const x of hamF) {
+      if (x && typeof x.k === "string" && x.k.startsWith("farkli_hesap_")) {
+        farkliSet.add(x.k.slice("farkli_hesap_".length));
+      }
+    }
+    if (kayitli.has(saglayici) && !farkliSet.has(saglayici)) ortakCihazSet.add(d.id);
+    const gorulenK = new Set();
+    const f = [];
+    for (const x of hamF) {
+      if (!x || typeof x.k !== "string" || gorulenK.has(x.k)) continue;
+      gorulenK.add(x.k);
+      if (x.k.startsWith("farkli_hesap_")) {
+        const p = x.k.slice("farkli_hesap_".length);
+        if (!kayitli.has(p)) continue;
+        const metin = String(x.t || "").replace(/^Farklı (Claude|ChatGPT|Gemini) hesabı algılandı/, "Ayrı $1 hesabı");
+        f.push({ k: x.k, s: "b", p, t: metin });
+        continue;
+      }
+      const p = bayrakSaglayici(x.k);
+      if (p && (!kayitli.has(p) || farkliSet.has(p))) continue;
+      f.push({ k: x.k, s: x.s, p, t: x.t });
+    }
+    let hObj = {};
+    try {
+      const p = JSON.parse(hesaplar || "{}");
+      if (p && typeof p === "object" && !Array.isArray(p)) {
+        for (const sgl of SAGLAYICILAR) if (kayitli.has(sgl) && p[sgl]) hObj[sgl] = p[sgl];
+      }
+    } catch {}
+    let epObj = {};
+    try {
+      const pe = JSON.parse(hesap_eposta || "{}");
+      if (pe && typeof pe === "object" && !Array.isArray(pe)) {
+        for (const sgl of SAGLAYICILAR) {
+          if (!kayitli.has(sgl)) continue;
+          const ep = epostaTemizle(pe[sgl]);
+          if (ep) epObj[sgl] = ep;
+        }
+      }
+    } catch {}
+    return {
+      ...d,
+      izinli_saglayici: etkinIzin,
+      calisan_paket: calisan_paket || "",
+      bildirim_mod: bildirimModTemizle(bildirim_mod),
+      flags: f,
+      kayitliOfisler: [...kayitli],
+      hesaplar: hObj,
+      hesapEposta: epObj,
+    };
+  });
+
+  const aktifOfisCihazSet = ofisCihazHaritasi[saglayici] || new Set();
+  const sglSatirOk = (r) => saglayiciOf(r.model) === saglayici && aktifOfisCihazSet.has(r.device_id);
+  const gecerliLimitCihazi = (devId) => !devId || devId === "fable" || devId === "3p" || !devIds.has(devId) || ortakCihazSet.has(devId);
+
+  // Seçili ofisin kendi [start, end) aralığındaki (ve varsa hesap geçişi kesiminden sonraki) saatlik satırlar
+  const etkinAlt = etkinDonemAltSinir(sistemAyar, saglayici, start, end);
+  const kullanimTabanT = etkinAlt > start ? etkinAlt : 0;
+  const haftaHourly = donemSaatlikSuz(hourly.results, five.results, etkinAlt, end, sglSatirOk);
+  const fiveSuz = (five.results || []).filter((r) => sglSatirOk(r) && (!kullanimTabanT || start !== current || r.bucket >= kullanimTabanT));
   // Günlük toplamları (rows) ve son 2 saatlik canlı akışı (live) ek D1 taraması yapmadan saatlik veriden türet
   const gunlukHarita = new Map();
   for (const r of haftaHourly) {
@@ -2443,29 +3774,33 @@ async function handleWeek(env, url, ctx) {
     g.usd += costOf(r);
   }
   const rowsResults = [...gunlukHarita.values()];
-  const recentResults = recentHaftaIcinde ? hourly.results.filter((r) => r.hour >= recentFrom) : (recentSorgu ? recentSorgu.results : []);
+  const recentResults = recentHaftaIcinde ? haftaHourly.filter((r) => r.hour >= recentFrom) : (recentSorgu ? recentSorgu.results : []);
   const simdikiW = Math.floor((current - baz) / WEEK);
   const railResults = start === current
     ? railGecmis.concat(rowsResults.map((r) => ({ ...r, w: simdikiW })))
     : railGecmis.concat(railSimdiki ? railSimdiki.results : []);
 
-  const devIds = new Set(devices.results.map((d) => d.id));
-  const cihazAdMap = new Map(devices.results.map((d) => [d.id, d.label]));
   const saglayiciOzeti = {
     claude: { usd: 0, tok: 0 },
     chatgpt: { usd: 0, tok: 0 },
     gemini: { usd: 0, tok: 0 },
   };
-  for (const r of hourly.results) {
-    if (!devIds.has(r.device_id)) continue;
-    const s = saglayiciOf(r.model);
+  for (const s of SAGLAYICILAR) {
+    const altBaz = start === current ? curMap[s] : start;
+    const ustSinir = altBaz + WEEK;
+    const etkinSAlt = etkinDonemAltSinir(sistemAyar, s, altBaz, ustSinir);
+    const ozetSatirlar = donemSaatlikSuz(
+      hourly.results,
+      five.results,
+      etkinSAlt,
+      ustSinir,
+      (r) => saglayiciOf(r.model) === s && ofisCihazHaritasi[s] && ofisCihazHaritasi[s].has(r.device_id)
+    );
     const o = saglayiciOzeti[s];
-    if (!o) continue;
-    const altSinir = start === current ? curMap[s] : start;
-    const ustSinir = altSinir + WEEK;
-    if (r.hour < altSinir || r.hour >= ustSinir) continue;
-    o.usd += costOf(r);
-    o.tok += r.input + r.output + r.cw5m + r.cw1h + r.cr;
+    for (const r of ozetSatirlar) {
+      o.usd += costOf(r);
+      o.tok += r.input + r.output + r.cw5m + r.cw1h + r.cr;
+    }
   }
 
   const hesapKilit = {};
@@ -2473,23 +3808,31 @@ async function handleWeek(env, url, ctx) {
     hesapKilit[k.saglayici] = { ozet: k.hesap_ozet || "", eposta: epostaTemizle(k.eposta), etiket: k.etiket, kilitlendi_at: k.kilitlendi_at, cihaz_id: k.cihaz_id };
   }
 
-  const tabanT = (ayar && ayar.limit_taban_t) || 0;
+  const hamTabanT = claudeMu
+    ? Math.max((ayar && ayar.limit_taban_t) || 0, saglayiciTabanOf(sistemAyar, "claude", start))
+    : saglayiciTabanOf(sistemAyar, saglayici, start);
+  const tabanT = Math.max(hamTabanT, kullanimTabanT);
+  const taban3p = saglayici === "gemini" ? saglayiciTabanOf(sistemAyar, "gemini_3p", start) : 0;
+  const gecmisWSuz = (gecmisW.results || []).filter((r) => gecerliLimitCihazi(r.device_id));
+  const h5Suz = (h5rows.results || []).filter((r) => gecerliLimitCihazi(r.device_id));
+
   const gecmisHaftaSatirlar = claudeMu
-    ? gecmisW.results
-    : gecmisW.results.filter((r) => r.t >= start && r.w_pct !== null);
-  const etkinW = etkinHafta(gecmisHaftaSatirlar, tabanT);
+    ? gecmisWSuz
+    : gecmisWSuz.filter((r) => r.t >= start && r.w_pct !== null);
+  const etkinW = etkinHafta(gecmisHaftaSatirlar, tabanT, claudeMu);
   const etkinG = saglayici === "gemini"
-    ? etkinHamHafta(gecmisW.results.filter((r) => r.t >= start), "agy_gemini", tabanT)
+    ? etkinHamHafta(gecmisWSuz.filter((r) => r.t >= start), "agy_gemini", tabanT)
     : null;
   const etkinC = saglayici === "gemini"
     ? etkinHamHafta(
-        gecmisW.results.filter((r) => (start === current ? true : r.t >= start)),
+        gecmisWSuz.filter((r) => (start === current ? true : r.t >= start)),
         "agy_claude",
-        tabanT,
+        taban3p,
         start === current ? now : 0
       )
     : null;
   const anaEtkinW = etkinW || etkinG;
+  const limEtkin = lim && (!tabanT || lim.set_at >= tabanT) ? lim : null;
 
   // Fable serisi: elle girilir; her girişte değer neyse o (düzeltme için düşebilir)
   const fseri = [];
@@ -2500,25 +3843,51 @@ async function handleWeek(env, url, ctx) {
     const k = Object.keys(f).find((x) => /fable/i.test(x) && x.endsWith("used_percentage") && Number.isFinite(f[x]));
     if (k && (!fseri.length || f[k] !== fseri[fseri.length - 1].pct)) fseri.push({ t: r.t, pct: f[k] });
   }
-  // Son okuma yalnızca içinde bulunulan hafta için anlamlı (5 saatlik ve Fable değerleri geçmiş haftaya taşınmaz)
+  // Son okuma yalnızca içinde bulunulan hafta için anlamlı (5 saatlik, haftalık ve Fable değerleri geçmiş haftaya taşınmaz)
+  const okumaAltT = Math.max(start, tabanT);
   let ham = null;
-  if (start === current && okuma) { try { ham = JSON.parse(okuma.ham); } catch {} }
-  if (start === current && fableOkuma) {
+  if (start === current && okuma) {
+    if (okuma.okundu_at >= okumaAltT) {
+      try { ham = JSON.parse(okuma.ham); } catch {}
+    } else if (saglayici === "chatgpt" && (!tabanT || okuma.okundu_at >= tabanT)) {
+      try {
+        const eskiHam = JSON.parse(okuma.ham);
+        if (eskiHam && typeof eskiHam === "object" && !Array.isArray(eskiHam)) {
+          const aktif30 = {};
+          for (const [k30, r30] of [
+            ["thirty_day.used_percentage", "thirty_day.resets_at"],
+            ["chatgpt_30d.used_percentage", "chatgpt_30d.resets_at"],
+          ]) {
+            if (Number.isFinite(eskiHam[k30])) {
+              const rs = Number(eskiHam[r30]);
+              if (!Number.isFinite(rs) || rs <= 0 || rs > now) {
+                aktif30[k30] = eskiHam[k30];
+                if (Number.isFinite(rs) && rs > 0) aktif30[r30] = rs;
+              }
+            }
+          }
+          if (Object.keys(aktif30).length > 0) ham = aktif30;
+        }
+      } catch {}
+    }
+  }
+  const tazeFableOkuma = start === current && fableOkuma && fableOkuma.t >= tabanT ? fableOkuma : null;
+  if (tazeFableOkuma) {
     try {
-      const f = JSON.parse(fableOkuma.ham);
+      const f = JSON.parse(tazeFableOkuma.ham);
       ham = ham || {};
       for (const k of Object.keys(f)) if (/fable/i.test(k)) ham[k] = f[k];
     } catch {}
   }
   // pct/set_at: limit_log (veya sıfırlama saati/modu değiştiğinde anında etkinW). 5 saatlik: aynı h_reset'teki en büyük okuma, yalnızca h_reset > şimdi.
   const h5AnaSatirlar = claudeMu
-    ? h5rows.results
-    : h5rows.results.filter((r) => r.h_pct !== null && r.h_reset > now);
+    ? h5Suz
+    : h5Suz.filter((r) => r.h_pct !== null && r.h_reset > now);
   const sonManuel5 = h5AnaSatirlar.reduce((mx, r) => (r.device_id === "" && r.t > mx ? r.t : mx), 0);
   const h5Filtreli = sonManuel5 ? h5AnaSatirlar.filter((r) => r.t >= sonManuel5) : h5AnaSatirlar;
-  const eG5 = saglayici === "gemini" && start === current ? etkinHam5(h5rows.results, "agy_gemini_5h", now) : null;
-  const eC5 = saglayici === "gemini" && start === current ? etkinHam5(h5rows.results, "agy_claude_5h", now) : null;
-  const e5 = start === current ? (saglayici === "gemini" ? (eG5 || etkin5(h5Filtreli, now)) : etkin5(h5Filtreli, now)) : null;
+  const eG5 = saglayici === "gemini" && start === current ? etkinHam5(h5Suz, "agy_gemini_5h", now) : null;
+  const eC5 = saglayici === "gemini" && start === current ? etkinHam5(h5Suz, "agy_claude_5h", now) : null;
+  const e5 = start === current ? (saglayici === "gemini" ? (eG5 || etkin5(h5Filtreli, now, claudeMu)) : etkin5(h5Filtreli, now, claudeMu)) : null;
 
   let agy3pPencere = null;
   if (saglayici === "gemini" && start === current && etkinC && Number.isFinite(etkinC.wr)) {
@@ -2527,18 +3896,47 @@ async function handleWeek(env, url, ctx) {
     const cAltSaat = Math.floor(cBas / 3600) * 3600;
     const byDeviceUsd = {};
     const byDeviceTok = {};
+    const saatlik3p = [];
     let usd = 0, tok = 0;
     for (const r of hourly.results) {
-      if (!devIds.has(r.device_id) || !gemini3pModelMi(r.model)) continue;
+      if (!aktifOfisCihazSet.has(r.device_id) || !gemini3pModelMi(r.model)) continue;
       if (r.hour < cAltSaat || r.hour >= cSon) continue;
       const c = costOf(r);
       const t = r.input + r.output + r.cw5m + r.cw1h + r.cr;
       byDeviceUsd[r.device_id] = (byDeviceUsd[r.device_id] || 0) + c;
       byDeviceTok[r.device_id] = (byDeviceTok[r.device_id] || 0) + t;
+      if (ortakCihazSet.has(r.device_id)) {
+        saatlik3p.push({ device_id: r.device_id, hour: r.hour, model: r.model, usd: c });
+      }
       usd += c;
       tok += t;
     }
-    agy3pPencere = { bas: cBas, son: cSon, usd, tok, byDeviceUsd, byDeviceTok };
+    const bes3p = [];
+    for (const r of five.results || []) {
+      if (!ortakCihazSet.has(r.device_id) || !gemini3pModelMi(r.model)) continue;
+      if (r.bucket < cAltSaat || r.bucket >= cSon) continue;
+      bes3p.push({ device_id: r.device_id, bucket: r.bucket, model: r.model, usd: costOf(r) });
+    }
+    const dilimler3p = dilimBirlestir(saatlik3p, bes3p);
+    const pay3p = kotaPaylastir({
+      seri: etkinC.seri,
+      pct: etkinC.pct,
+      setAt: etkinC.set_at,
+      elle: gecmisWSuz.some((r) => r.device_id === "3p" && r.t >= taban3p),
+      bas: cBas,
+      son: Math.min(now, cSon),
+      dilimler: dilimler3p,
+    });
+    agy3pPencere = {
+      bas: cBas,
+      son: cSon,
+      usd,
+      tok,
+      byDeviceUsd,
+      byDeviceTok,
+      byDevicePct: pay3p ? pay3p.byDevice : {},
+      kayitsizPct: pay3p ? pay3p.kayitsizPct : 0,
+    };
   }
 
   if (saglayici === "gemini" && start === current && (anaEtkinW || etkinC || eG5 || eC5)) {
@@ -2578,18 +3976,20 @@ async function handleWeek(env, url, ctx) {
     }
   }
 
-  const limitOut = lim || ham || anaEtkinW || etkinC || e5 || eC5
+  const limitOut = limEtkin || ham || anaEtkinW || etkinC || e5 || eC5
     ? {
         seri: anaEtkinW ? anaEtkinW.seri : [],
         fseri,
-        ft: start === current && fableOkuma ? fableOkuma.t : null,
-        pct: lim ? lim.pct : (anaEtkinW ? anaEtkinW.pct : null),
-        set_at: lim ? lim.set_at : (anaEtkinW ? anaEtkinW.set_at : (etkinC ? etkinC.set_at : null)),
+        ft: tazeFableOkuma ? tazeFableOkuma.t : null,
+        pct: anaEtkinW ? anaEtkinW.pct : (limEtkin ? limEtkin.pct : null),
+        set_at: anaEtkinW ? anaEtkinW.set_at : (limEtkin ? limEtkin.set_at : (etkinC ? etkinC.set_at : null)),
+        kaynak: anaEtkinW ? (anaEtkinW.kaynak || null) : null,
+        kaynak_cihaz: anaEtkinW && anaEtkinW.device_id ? (cihazAdMap.get(anaEtkinW.device_id) || "") : "",
         h: e5 ? e5.pct : null,
         hr: e5 ? e5.reset : null,
         wr: saglayici === "gemini"
           ? (anaEtkinW ? anaEtkinW.wr : hsBilgi.sonrakiReset)
-          : (ham && Number.isFinite(ham["seven_day.resets_at"]) ? ham["seven_day.resets_at"] : (anaEtkinW ? anaEtkinW.wr : hsBilgi.sonrakiReset)),
+          : (ham && Number.isFinite(ham["seven_day.resets_at"]) && ham["seven_day.resets_at"] > start ? ham["seven_day.resets_at"] : (anaEtkinW ? anaEtkinW.wr : hsBilgi.sonrakiReset)),
         ...(saglayici === "gemini"
           ? {
               cpct: etkinC ? etkinC.pct : null,
@@ -2597,21 +3997,34 @@ async function handleWeek(env, url, ctx) {
               cseri: etkinC ? etkinC.seri : [],
               c5: eC5 ? eC5.pct : null,
               c5r: eC5 ? eC5.reset : null,
+              elle_3p: taban3p > 0,
               agy3pPencere,
             }
           : {}),
-        elle: !!(ham && ham.manual),
+        elle: !!(ham && ham.manual) || (!claudeMu && tabanT > 0 && gecmisWSuz.some((r) => r.device_id === "" && r.t >= tabanT)),
         ham,
       }
     : null;
   // dilim satırı: model başına; detay paneli için ayrıntılı alanlar (toplamlar usd/tok toplanarak aynı kalır)
-  const dilim = (key) => (r) => ({ device_id: r.device_id, [key]: r[key], model: r.model, usd: costOf(r), tok: r.input + r.output + r.cw5m + r.cw1h + r.cr, input: r.input, output: r.output, cw: r.cw5m + r.cw1h, cr: r.cr, messages: r.messages || 0 });
+  const dilim = (key) => (r) => ({
+    device_id: r.device_id,
+    [key]: r[key],
+    model: r.model,
+    usd: costOf(r),
+    tok: r.input + r.output + r.cw5m + r.cw1h + r.cr,
+    input: r.input,
+    output: r.output,
+    cw: r.cw5m + r.cw1h,
+    cr: r.cr,
+    messages: r.messages || 0,
+    ...(key === "hour" && Number.isFinite(r.max_upd) && r.max_upd > 0 ? { max_upd: r.max_upd } : {}),
+  });
   const hrow = dilim("hour");
 
-  const usage = sadeBirlestir(rowsResults.filter(sglOk).map((r) => ({ ...r, usd: costOf(r) })), ["device_id", "d", "model"]);
+  const usage = sadeBirlestir(rowsResults.map((r) => ({ ...r, usd: costOf(r) })), ["device_id", "d", "model"]);
   const weeks = new Map();
   for (const r of railResults) {
-    if (!sglOk(r)) continue;
+    if (!sglSatirOk(r)) continue;
     const ws = baz + r.w * WEEK;
     if (!weeks.has(ws)) weeks.set(ws, { start: ws, usd: 0, byDevice: {}, byDeviceTok: {} });
     const w = weeks.get(ws);
@@ -2623,7 +4036,7 @@ async function handleWeek(env, url, ctx) {
   }
   const liveMap = new Map();
   for (const r of recentResults) {
-    if (r.hour < liveFrom || !sglOk(r)) continue;
+    if (r.hour < liveFrom || !sglSatirOk(r)) continue;
     const cur = liveMap.get(r.device_id) || { device_id: r.device_id, output: 0, tok: 0 };
     cur.output += r.output;
     cur.tok += r.input + r.output + r.cw5m + r.cw1h + r.cr;
@@ -2631,7 +4044,7 @@ async function handleWeek(env, url, ctx) {
   }
   let firstH = null;
   for (const r of firstList || []) {
-    if (sglOk(r) && Number.isFinite(r.h) && (firstH === null || r.h < firstH)) firstH = r.h;
+    if (saglayiciOf(r.model) === saglayici && Number.isFinite(r.h) && (firstH === null || r.h < firstH)) firstH = r.h;
   }
   const haftaSifirlamaTum = haftaSifirlamaHaritasi(sistemAyar, otoMap, now, cihazAdMap);
   const sSurum = sonSurumOf();
@@ -2652,76 +4065,24 @@ async function handleWeek(env, url, ctx) {
     hesapKilit,
     haftaSifirlama: haftaSifirlamaTum,
     taban_t: tabanT,
+    kullanim_taban_t: kullanimTabanT,
     ayar: ayarSaglayiciIcin(sistemAyar, saglayici),
     firstData: firstH ? weekStartFor(firstH, baz) : current,
-    devices: devices.results.map(({ flags, srv_flags, hesaplar, hesap_eposta, izinli_saglayici, calisan_paket, ...d }) => {
-      const kayitli = cihazKayitliOfisler(d.id, d.uye_id, uyeOfisMap, sistemAyar);
-      const etkinIzin = cihazEtkinPaket(izinli_saglayici);
-      const izinliSetD = new Set(pakettenSaglayicilar(etkinIzin));
-      let hamF = [];
-      try { hamF = [...JSON.parse(flags || "[]"), ...JSON.parse(srv_flags || "[]")]; } catch {}
-      const farkliSet = new Set();
-      for (const x of hamF) {
-        if (x && typeof x.k === "string" && x.k.startsWith("farkli_hesap_")) {
-          farkliSet.add(x.k.slice("farkli_hesap_".length));
-        }
-      }
-      const gorulenK = new Set();
-      const f = [];
-      for (const x of hamF) {
-        if (!x || typeof x.k !== "string" || gorulenK.has(x.k)) continue;
-        gorulenK.add(x.k);
-        if (x.k.startsWith("farkli_hesap_")) {
-          const p = x.k.slice("farkli_hesap_".length);
-          if (!izinliSetD.has(p)) continue;
-          const metin = String(x.t || "").replace(/^Farklı (Claude|ChatGPT|Gemini) hesabı algılandı/, "Ayrı $1 hesabı");
-          f.push({ k: x.k, s: "b", p, t: metin });
-          continue;
-        }
-        const p = bayrakSaglayici(x.k);
-        if (p && (!izinliSetD.has(p) || !kayitli.has(p) || farkliSet.has(p))) continue;
-        f.push({ k: x.k, s: x.s, p, t: x.t });
-      }
-      let hObj = {};
-      try {
-        const p = JSON.parse(hesaplar || "{}");
-        if (p && typeof p === "object" && !Array.isArray(p)) {
-          for (const sgl of SAGLAYICILAR) if (izinliSetD.has(sgl) && p[sgl]) hObj[sgl] = p[sgl];
-        }
-      } catch {}
-      let epObj = {};
-      try {
-        const pe = JSON.parse(hesap_eposta || "{}");
-        if (pe && typeof pe === "object" && !Array.isArray(pe)) {
-          for (const sgl of SAGLAYICILAR) {
-            if (!izinliSetD.has(sgl)) continue;
-            const ep = epostaTemizle(pe[sgl]);
-            if (ep) epObj[sgl] = ep;
-          }
-        }
-      } catch {}
-      return {
-        ...d,
-        izinli_saglayici: etkinIzin,
-        calisan_paket: calisan_paket || "",
-        flags: f,
-        kayitliOfisler: [...kayitli],
-        hesaplar: hObj,
-        hesapEposta: epObj,
-      };
-    }),
+    devices: cihazCiktiListesi,
     uyeler: uyeler.results,
     usage,
     weeks: [...weeks.values()].sort((a, b) => a.start - b.start),
     live: [...liveMap.values()],
     limit: limitOut,
-    hourly: sadeBirlestir(haftaHourly.filter(sglOk).map(hrow), ["device_id", "hour", "model"]),
-    recent: sadeBirlestir(recentResults.filter(sglOk).map(hrow), ["device_id", "hour", "model"]),
-    recent5: sadeBirlestir(five.results.filter(sglOk).map(dilim("bucket")), ["device_id", "bucket", "model"]),
+    hourly: sadeBirlestir(haftaHourly.map(hrow), ["device_id", "hour", "model"]),
+    recent: sadeBirlestir(recentResults.filter(sglSatirOk).map(hrow), ["device_id", "hour", "model"]),
+    recent5: sadeBirlestir(fiveSuz.filter((r) => r.bucket >= now12h).map(dilim("bucket")), ["device_id", "bucket", "model"]),
+    kota5: sadeBirlestir(fiveSuz.filter((r) => r.bucket >= etkinAlt && r.bucket < end).map((r) => ({ device_id: r.device_id, bucket: r.bucket, model: r.model, usd: costOf(r) })), ["device_id", "bucket", "model"]),
   };
   if (haftaYanitOnbellek.size > 24) haftaYanitOnbellek.clear();
   haftaYanitOnbellek.set(onbellekAnahtari, { t: now, veri: yanitVeri });
-  return json(yanitVeri);
+  await edgeJsonYaz(edgeYol, { ozetImza, veri: yanitVeri }, 55);
+  return json(haftaYanitiSuz(yanitVeri, erisim, saglayici));
 }
 
 // ---------- limit analizi ----------
@@ -2732,7 +4093,7 @@ async function handleLimitAnaliz(env, url, ctx) {
   const [sistemAyar, otoMap] = await Promise.all([ayarYukle(env), otoSifirlamaGetir(env, now)]);
   const saglayici = saglayiciSec(url.searchParams.get("saglayici"));
   const claudeMu = saglayici === "claude";
-  const sglOk = (r) => saglayiciOf(r.model) === saglayici;
+  const havuz = saglayici === "gemini" && url.searchParams.get("havuz") === "3p" ? "3p" : "ana";
   const hsBilgi = haftaSifirlamaBilgisi(sistemAyar, otoMap, saglayici, now);
   const baz = hsBilgi.baz;
   const current = weekStartFor(now, baz);
@@ -2740,70 +4101,192 @@ async function handleLimitAnaliz(env, url, ctx) {
   if (!Number.isSafeInteger(start)) start = current;
   start = weekStartFor(start, baz);
   const end = start + WEEK;
+  const etkinAlt = etkinDonemAltSinir(sistemAyar, saglayici, start, end);
+  const kullanimTabanT = etkinAlt > start ? etkinAlt : 0;
+  const gecmisAlt = havuz === "3p" && start === current ? Math.min(start, now - WEEK) : start;
   const railFrom = current - 11 * WEEK;
-  const [gecmis, ayar, saatlik, devices, rail, firstList] = await Promise.all([
+  const railSimdikiAlt = Math.max(
+    current,
+    Math.floor(etkinDonemAltSinir(sistemAyar, saglayici, current, current + WEEK) / 3600) * 3600
+  );
+  const imza = `${baz}:${hsBilgi.kaynak}:${saglayiciKullanimTabanOf(sistemAyar, saglayici)}`;
+  const onbellekAnahtari = `${saglayici}|${havuz}|${start}|${imza}`;
+  const bellek = limitAnalizOnbellek.get(onbellekAnahtari);
+  if (bellek && now - bellek.t < 55) {
+    return json({ ...bellek.veri, now });
+  }
+  const edgeYol = `limit-analiz/${saglayici}-${havuz}/${start}`;
+  const edgeKayit = await edgeJsonOku(edgeYol);
+  if (edgeKayit && edgeKayit.imza === imza && edgeKayit.veri) {
+    if (limitAnalizOnbellek.size > 24) limitAnalizOnbellek.clear();
+    limitAnalizOnbellek.set(onbellekAnahtari, { t: now, veri: edgeKayit.veri });
+    return json({ ...edgeKayit.veri, now });
+  }
+  const saatlikSorguAlt = havuz === "3p" && start === current
+    ? Math.min(start, Math.floor((now - WEEK - 3600) / 3600) * 3600)
+    : Math.floor(etkinAlt / 3600) * 3600;
+  const [gecmis, ayar, saatlik, fiveAnaliz, devices, railGecmis, railSimdiki, firstList, uyeOfisMap] = await Promise.all([
     claudeMu
-      ? env.DB.prepare("SELECT device_id, t, w_pct, w_reset FROM limit_gecmis WHERE t >= ? AND t < ? AND w_pct IS NOT NULL ORDER BY t LIMIT 5000").bind(start, end).all()
-      : env.DB.prepare("SELECT device_id, t, w_pct, w_reset FROM saglayici_limit_gecmis WHERE saglayici = ? AND t >= ? AND t < ? AND w_pct IS NOT NULL ORDER BY t LIMIT 5000").bind(saglayici, start, end).all(),
+      ? env.DB.prepare("SELECT device_id, t, w_pct, w_reset, ham FROM limit_gecmis WHERE t >= ? AND t < ? AND w_pct IS NOT NULL ORDER BY t LIMIT 5000").bind(start, end).all()
+      : saglayici === "gemini"
+        ? env.DB.prepare("SELECT device_id, t, w_pct, w_reset, ham FROM saglayici_limit_gecmis WHERE saglayici = ? AND t >= ? AND t < ? ORDER BY t LIMIT 5000").bind(saglayici, gecmisAlt, end).all()
+        : env.DB.prepare("SELECT device_id, t, w_pct, w_reset FROM saglayici_limit_gecmis WHERE saglayici = ? AND t >= ? AND t < ? AND w_pct IS NOT NULL ORDER BY t LIMIT 5000").bind(saglayici, start, end).all(),
     claudeMu
       ? env.DB.prepare("SELECT limit_taban_t FROM hafta_ayar WHERE week = ?").bind(start).first()
       : Promise.resolve(null),
     env.DB.prepare(
-      `SELECT hour, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
-         FROM usage_v WHERE hour >= ? AND hour < ? GROUP BY hour, model`
-    ).bind(start, end).all(),
-    env.DB.prepare("SELECT id, label FROM devices").all(),
+      `SELECT device_id, hour, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
+         FROM usage_v WHERE hour >= ? AND hour < ? GROUP BY device_id, hour, model`
+    ).bind(saatlikSorguAlt, end).all(),
     env.DB.prepare(
-      `SELECT ((hour - CAST(? AS INTEGER)) / CAST(? AS INTEGER)) AS w, model,
-              SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
-         FROM usage_v WHERE hour >= ? GROUP BY w, model`
-    ).bind(baz, WEEK, Math.min(railFrom, start)).all(),
+      `SELECT device_id, bucket, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
+         FROM usage5_v WHERE bucket >= ? AND bucket < ? GROUP BY device_id, bucket, model`
+    ).bind(Math.max(saatlikSorguAlt, Math.floor(now / 300) * 300 - 143 * 300), end).all().catch(() => ({ results: [] })),
+    env.DB.prepare("SELECT id, label, uye_id, izinli_saglayici, srv_flags FROM devices").all(),
+    railGecmisGetir(env, baz, Math.min(railFrom, start), current, now),
+    start === current
+      ? Promise.resolve(null)
+      : env.DB.prepare(
+          `SELECT ((hour - CAST(? AS INTEGER)) / CAST(? AS INTEGER)) AS w, device_id, model,
+                  SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
+             FROM usage_v WHERE hour >= ? GROUP BY w, device_id, model`
+        ).bind(baz, WEEK, railSimdikiAlt).all(),
     ilkSaatleriGetir(env, now),
+    uyeOfisHaritasiGetir(env, now),
   ]);
-  const taban = (ayar && ayar.limit_taban_t) || 0;
-  const etkin = etkinHafta(gecmis.results, taban);
+  const devIds = new Set(devices.results.map((d) => d.id));
+  const ofisCihazSet = new Set();
+  const ortakCihazSet = new Set();
+  for (const d of devices.results) {
+    const kayitli = cihazKayitliOfisler(d.id, d.uye_id, uyeOfisMap, sistemAyar, d.izinli_saglayici);
+    if (!kayitli.has(saglayici)) continue;
+    ofisCihazSet.add(d.id);
+    const sf = typeof d.srv_flags === "string" ? d.srv_flags : "";
+    if (!sf.includes(`"farkli_hesap_${saglayici}"`)) ortakCihazSet.add(d.id);
+  }
+  const sglOk = (r) => saglayiciOf(r.model) === saglayici && (!r.device_id || ofisCihazSet.has(r.device_id));
+  const gecerliLimitCihazi = (devId) => !devId || devId === "fable" || devId === "3p" || !devIds.has(devId) || ortakCihazSet.has(devId);
+  const gecmisSuz = (gecmis.results || []).filter((r) => gecerliLimitCihazi(r.device_id));
+
+  const taban = Math.max(
+    claudeMu
+      ? Math.max((ayar && ayar.limit_taban_t) || 0, saglayiciTabanOf(sistemAyar, "claude", start))
+      : saglayiciTabanOf(sistemAyar, havuz === "3p" ? "gemini_3p" : saglayici, start),
+    havuz === "3p" ? 0 : kullanimTabanT
+  );
+
+  let etkin = null;
+  let hamKaynak = [];
+  if (havuz === "3p") {
+    etkin = etkinHamHafta(gecmisSuz, "agy_claude", taban, start === current ? now : 0);
+    for (const r of gecmisSuz) {
+      if (!r.ham) continue;
+      let h;
+      try { h = typeof r.ham === "string" ? JSON.parse(r.ham) : r.ham; } catch { continue; }
+      const p = h && Number(h["agy_claude.used_percentage"]);
+      const wr = h && Number(h["agy_claude.resets_at"]);
+      if (!Number.isFinite(p) || !Number.isFinite(wr)) continue;
+      if (!h.manual_3p && wr <= r.t + 8 * 3600) continue;
+      hamKaynak.push({ device_id: r.device_id, t: r.t, w_pct: p, w_reset: wr });
+    }
+  } else if (saglayici === "gemini") {
+    const wSatir = gecmisSuz.filter((r) => r.t >= start && r.w_pct !== null);
+    etkin = etkinHafta(wSatir, taban) || etkinHamHafta(gecmisSuz.filter((r) => r.t >= start), "agy_gemini", taban);
+    for (const r of gecmisSuz) {
+      if (r.t < start) continue;
+      if (r.w_pct !== null && r.w_reset !== null) {
+        hamKaynak.push(r);
+      } else if (r.ham) {
+        try {
+          const h = typeof r.ham === "string" ? JSON.parse(r.ham) : r.ham;
+          const p = h && Number(h["agy_gemini.used_percentage"]);
+          const wr = h && Number(h["agy_gemini.resets_at"]);
+          if (Number.isFinite(p) && Number.isFinite(wr) && wr > r.t + 8 * 3600) {
+            hamKaynak.push({ device_id: r.device_id, t: r.t, w_pct: p, w_reset: wr });
+          }
+        } catch {}
+      }
+    }
+  } else {
+    etkin = etkinHafta(gecmisSuz, taban, claudeMu);
+    hamKaynak = gecmisSuz;
+  }
+
   const adlar = new Map(devices.results.map((d) => [d.id, d.label]));
-  // Saatlik toplamlar: ana havuz (Claude'da Fable hariç, Gemini'de Claude & GPT hariç) ve tüm modeller ayrı tutulur
+  const pencereBas = havuz === "3p" && start === current && etkin && Number.isFinite(etkin.wr)
+    ? Math.floor((etkin.wr - WEEK) / 3600) * 3600
+    : Math.max(start, Math.floor(etkinAlt / 3600) * 3600);
+  const pencereSon = havuz === "3p" && start === current && etkin && Number.isFinite(etkin.wr)
+    ? etkin.wr
+    : end;
+
+  // Saatlik toplamlar: ana havuz (Claude'da Fable hariç, Gemini'de Claude & GPT hariç), 3P havuzu ve tüm modeller ayrı tutulur
+  const saatlikKaynak = havuz === "3p"
+    ? saatlik.results
+    : donemSaatlikSuz(saatlik.results, fiveAnaliz.results, etkinAlt, end, sglOk);
   const saat = new Map();
-  for (const r of saatlik.results) {
-    if (!sglOk(r)) continue;
+  for (const r of saatlikKaynak) {
+    if (!sglOk(r) || r.hour < pencereBas || r.hour >= pencereSon) continue;
     let h = saat.get(r.hour);
-    if (!h) saat.set(r.hour, (h = { hour: r.hour, usd: 0, usd_fablesiz: 0, tok: 0, tok_ana: 0, input: 0, output: 0, cw: 0, cr: 0 }));
+    if (!h) saat.set(r.hour, (h = { hour: r.hour, usd: 0, usd_fablesiz: 0, usd_3p: 0, tok: 0, tok_ana: 0, tok_3p: 0, input: 0, output: 0, cw: 0, cr: 0 }));
     const c = costOf(r);
     const t = r.input + r.output + r.cw5m + r.cw1h + r.cr;
-    const anaModelMi = saglayici === "gemini" ? !gemini3pModelMi(r.model) : !/fable/i.test(r.model);
+    const ucpMi = saglayici === "gemini" && gemini3pModelMi(r.model);
+    const anaModelMi = saglayici === "gemini" ? !ucpMi : !/fable/i.test(r.model);
     h.usd += c;
     h.tok += t;
     if (anaModelMi) {
       h.usd_fablesiz += c;
       h.tok_ana += t;
     }
+    if (ucpMi) {
+      h.usd_3p += c;
+      h.tok_3p += t;
+    }
     h.input += r.input; h.output += r.output; h.cw += r.cw5m + r.cw1h; h.cr += r.cr;
   }
+  const haftaSaatlik = donemSaatlikSuz(saatlik.results, fiveAnaliz.results, etkinAlt, end, sglOk);
+  const railRows = start === current
+    ? railGecmis.concat(haftaSaatlik.map((r) => ({ ...r, w: Math.floor((r.hour - baz) / WEEK) })))
+    : railGecmis.concat((railSimdiki && railSimdiki.results) || []);
   const weeks = new Map();
-  for (const r of rail.results) {
+  for (const r of railRows) {
     if (!sglOk(r)) continue;
+    if (havuz === "3p" && !gemini3pModelMi(r.model)) continue;
     const ws = baz + r.w * WEEK;
     weeks.set(ws, (weeks.get(ws) || 0) + costOf(r, (ws + 3 * 86400) * 1000));
   }
   let firstH = null;
   for (const r of firstList || []) {
-    if (sglOk(r) && Number.isFinite(r.h) && (firstH === null || r.h < firstH)) firstH = r.h;
+    if (saglayiciOf(r.model) === saglayici && Number.isFinite(r.h) && (firstH === null || r.h < firstH)) firstH = r.h;
   }
-  const ham = gecmis.results.slice(-100).reverse().map((r) => ({
-    t: r.t, device: r.device_id === "" ? "Elle düzeltme" : adlar.get(r.device_id) || "Silinmiş bilgisayar", w_pct: r.w_pct,
-    eski: !!(etkin && (pencereAnahtari(r.w_reset) !== etkin.wr / SAAT || r.t < taban)), // etkin pencerenin dışında kalan okuma
-  }));
-  return json({
-    now, start, end, current, taban_t: taban, saglayici,
+  const appTs = claudeMu && etkin ? hamKaynak.filter((r) => satirKaynak(r, claudeMu) === "app").map((r) => r.t) : [];
+  const ham = hamKaynak.slice(-100).reverse().map((r) => {
+    const kaynak = satirKaynak(r, claudeMu);
+    const cliBastirildi = claudeMu && kaynak === "cli" && appTs.some((at) => Math.abs(r.t - at) <= APP_ONCELIK_SN);
+    return {
+      t: r.t,
+      device: r.device_id === "" || r.device_id === "3p" ? "Elle düzeltme" : adlar.get(r.device_id) || "Silinmiş bilgisayar",
+      w_pct: r.w_pct,
+      kaynak,
+      eski: !!(etkin && (pencereAnahtari(r.w_reset) !== etkin.wr / SAAT || r.t < taban || cliBastirildi)), // etkin pencerenin veya App önceliğinin dışında kalan okuma
+    };
+  });
+  const yanitVeri = {
+    now, start, end, current, taban_t: taban, kullanim_taban_t: kullanimTabanT, saglayici, havuz,
+    pencereBas, pencereSon,
     ayar: ayarSaglayiciIcin(sistemAyar, saglayici),
     firstData: firstH ? weekStartFor(firstH, baz) : current,
     weeks: [...weeks.entries()].sort((a, b) => a[0] - b[0]).map(([s, usd]) => ({ start: s, usd })),
-    etkin: etkin ? { pct: etkin.pct, set_at: etkin.set_at, wr: etkin.wr } : null,
+    etkin: etkin ? { pct: etkin.pct, set_at: etkin.set_at, wr: etkin.wr, kaynak: etkin.kaynak || null } : null,
     seri: etkin ? etkin.seri : [],
     ham,
     saatlik: [...saat.values()].sort((a, b) => a.hour - b.hour),
-  });
+  };
+  if (limitAnalizOnbellek.size > 24) limitAnalizOnbellek.clear();
+  limitAnalizOnbellek.set(onbellekAnahtari, { t: now, veri: yanitVeri });
+  await edgeJsonYaz(edgeYol, { imza, veri: yanitVeri }, 55);
+  return json(yanitVeri);
 }
 
 // ---------- yönetim ----------
@@ -2811,43 +4294,53 @@ async function handleLimitAnaliz(env, url, ctx) {
 async function limitTabanYaz(env, wk, t) {
   await env.DB.prepare("INSERT INTO hafta_ayar (week, fable_ayri, limit_taban_t) VALUES (?,0,?) ON CONFLICT(week) DO UPDATE SET limit_taban_t = excluded.limit_taban_t")
     .bind(wk, t).run();
+  const yeniAyar = await saglayiciTabanGuncelle(env, [["claude", wk, t]]);
   const ls = [];
   if (t > 0) {
     ls.push(env.DB.prepare(
       `DELETE FROM limit_log WHERE week = ?1 AND NOT EXISTS (SELECT 1 FROM limit_gecmis WHERE t >= MAX(?1, ?3) AND t < ?1 + ?2 AND w_pct IS NOT NULL AND w_reset IS NOT NULL)`
     ).bind(wk, WEEK, t));
   }
-  ls.push(limitLogYenile(env, wk));
+  const etkinAlt = etkinDonemAltSinir(yeniAyar, "claude", wk, wk + WEEK);
+  const ekTaban = Math.max(t, etkinAlt > wk ? etkinAlt : 0);
+  ls.push(limitLogYenile(env, wk, ekTaban));
   await env.DB.batch(ls);
 }
 function csvKacis(deger) {
-  const s = String(deger == null ? "" : deger);
+  const ham = String(deger == null ? "" : deger);
+  const s = typeof deger === "string" && /^[=+\-@\t\r]/.test(ham) ? "'" + ham : ham;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 // Ofis yöneticilerinin yapabileceği yönetim işlemleri (geri kalan her şey süper yönetici ister)
-async function ofisIzni(req, path, erisim) {
-  if (path === "/api/yonetim/ayarlar" && req.method === "GET") return erisim.yon.size > 0;
-  if (req.method !== "POST" || !erisim.yon.size) return false;
-  let b;
-  try { b = await req.clone().json(); } catch { return false; }
-  if (!b || typeof b !== "object") return false;
+function ofisIzni(path, erisim, method, b) {
+  if (path === "/api/yonetim/ayarlar" && method === "GET") return erisim.yon.size > 0;
+  if (method !== "POST" || !erisim.yon.size || !b || typeof b !== "object" || Array.isArray(b)) return false;
   if (path === "/api/yonetim/ayarlar") {
     const anahtarlar = Object.keys(b);
-    if (anahtarlar.length !== 1 || anahtarlar[0] !== "saglayiciAyar" || !b.saglayiciAyar || typeof b.saglayiciAyar !== "object") return false;
+    if (anahtarlar.length !== 1 || anahtarlar[0] !== "saglayiciAyar" || !b.saglayiciAyar || typeof b.saglayiciAyar !== "object" || Array.isArray(b.saglayiciAyar)) return false;
     const sgller = Object.keys(b.saglayiciAyar);
     return sgller.length > 0 && sgller.every((s) => SAGLAYICILAR.includes(s) && erisim.yon.has(s));
   }
   if (path === "/api/yonetim/claude-yuzde" || path === "/api/yonetim/fable-yuzde" || path === "/api/yonetim/limit-taban") return erisim.yon.has("claude");
-  if (path === "/api/yonetim/saglayici-yuzde" || path === "/api/yonetim/hesap-kilit-ayarla" || path === "/api/yonetim/hesap-kilit-sifirla") {
+  if (path === "/api/yonetim/saglayici-yuzde" || path === "/api/yonetim/kullanim-taban" || path === "/api/yonetim/hesap-kilit-ayarla" || path === "/api/yonetim/hesap-kilit-sifirla") {
     return erisim.yon.has(String(b.saglayici || ""));
   }
   return false;
 }
 function ayarKapsamaGore(ayar, erisim) {
-  const { github_surum_kontrol: _gk, ...temiz } = ayar || {};
+  const { github_surum_kontrol: _gk, saglayiciLimitTaban: _slt, ...temiz } = ayar || {};
   if (erisim.admin) return temiz;
-  return { ...temiz, saglayiciAyar: Object.fromEntries(SAGLAYICILAR.filter((s) => erisim.yon.has(s)).map((s) => [s, (temiz.saglayiciAyar || {})[s] || {}])) };
+  const kt = {};
+  for (const s of SAGLAYICILAR) {
+    const v = saglayiciKullanimTabanOf(temiz, s);
+    if (v > 0 && erisim.yon.has(s)) kt[s] = v;
+  }
+  return {
+    ...temiz,
+    saglayiciKullanimTaban: kt,
+    saglayiciAyar: Object.fromEntries(SAGLAYICILAR.filter((s) => erisim.yon.has(s)).map((s) => [s, (temiz.saglayiciAyar || {})[s] || {}])),
+  };
 }
 
 async function handleSistemGuncelleme(env, url, erisim) {
@@ -2863,7 +4356,7 @@ async function handleSistemGuncelleme(env, url, erisim) {
   const onbellek = ayar.github_surum_kontrol;
   if (!zorla && onbellek && Number.isFinite(onbellek.t) && now - onbellek.t < 6 * 3600) {
     const ss = Number.isFinite(onbellek.son_surum) ? onbellek.son_surum : mevcutSurum;
-    const iu = typeof onbellek.indir_url === "string" && onbellek.indir_url.startsWith("https://") ? onbellek.indir_url : varsayilanUrl;
+    const iu = typeof onbellek.indir_url === "string" && GITHUB_INDIR_URL_RE.test(onbellek.indir_url) ? onbellek.indir_url : varsayilanUrl;
     return json({
       mevcut_surum: mevcutSurum,
       son_surum: ss,
@@ -2884,8 +4377,9 @@ async function handleSistemGuncelleme(env, url, erisim) {
       const veri = await yanit.json();
       const m = String((veri && (veri.tag_name || veri.name)) || "").match(/v?(\d+)/i);
       if (m) sonSurum = Number(m[1]);
-      if (veri && typeof veri.html_url === "string" && veri.html_url.startsWith("https://")) {
-        indirUrl = veri.html_url;
+      const adayUrl = veri && typeof veri.html_url === "string" ? veri.html_url.trim().slice(0, 240) : "";
+      if (GITHUB_INDIR_URL_RE.test(adayUrl)) {
+        indirUrl = adayUrl;
       }
     } else {
       const hamGo = await fetch(`https://raw.githubusercontent.com/${repo}/main/go/main.go`, {
@@ -2926,7 +4420,13 @@ async function handleSistemGuncelleme(env, url, erisim) {
 async function handleAdmin(req, env, path, url, erisim) {
   const now = Math.floor(Date.now() / 1000);
   const admin = erisim.admin;
-  if (!admin && !(await ofisIzni(req, path, erisim))) {
+  let b = null;
+  if (req.method === "POST") {
+    const okunan = await jsonGovdeOku(req, 65536, true);
+    if (!okunan.ok) return okunan.yanit;
+    b = okunan.veri;
+  }
+  if (!admin && !ofisIzni(path, erisim, req.method, b)) {
     return json({ hata: "Bu işlem için yetkin yok. Süper yöneticiden ya da bu ofisin yöneticisinden iste." }, 403);
   }
   const [sistemAyar, otoMap] = await Promise.all([ayarYukle(env), otoSifirlamaGetir(env, now)]);
@@ -2950,11 +4450,10 @@ async function handleAdmin(req, env, path, url, erisim) {
     });
   }
   if (admin) {
-    const k = await kullaniciYonetimi(req, env, path, url, erisim);
+    const k = await kullaniciYonetimi(req, env, path, url, erisim, b);
     if (k) return k;
   }
   if (path === "/api/yonetim/ayarlar" && req.method === "POST") {
-    const b = await req.json();
     if (b && b.varsayilanaDon === true) {
       if (!admin) return json({ hata: "Bu işlem yalnızca tam yetkili sistem yöneticisi içindir." }, 403);
       const korunanMuhur = { muhurZorunlu: !!sistemAyar.muhurZorunlu, zorunluMinSurum: sistemAyar.zorunluMinSurum || 0 };
@@ -2963,25 +4462,30 @@ async function handleAdmin(req, env, path, url, erisim) {
       const guncelOto = otoSifirlamaBellek.map || otoMap;
       await env.DB.batch(SAGLAYICILAR.map((s) => {
         const wk = weekStartSaglayici(now, yeniVarsayilan, guncelOto, s);
-        return s === "claude" ? limitLogYenile(env, wk) : saglayiciLimitLogYenile(env, s, wk);
+        return s === "claude" ? limitLogYenile(env, wk) : saglayiciLimitLogYenile(env, s, wk, 0);
       }));
-      return json({ tamam: true, ayar: yeniVarsayilan, haftaSifirlama: hs, now });
+      return json({ tamam: true, ayar: ayarKapsamaGore(yeniVarsayilan, erisim), haftaSifirlama: hs, now });
     }
-    if (b && typeof b === "object" && !admin) {
-      delete b.muhurZorunlu;
-      delete b.zorunluMinSurum;
+    const temizYama = b && typeof b === "object" && !Array.isArray(b) ? { ...b } : {};
+    delete temizYama.github_surum_kontrol;
+    delete temizYama.saglayiciLimitTaban;
+    delete temizYama.saglayiciKullanimTaban;
+    if (!admin) {
+      delete temizYama.muhurZorunlu;
+      delete temizYama.zorunluMinSurum;
     }
-    const yeni = await ayarKaydet(env, b);
+    const yeni = await ayarKaydet(env, temizYama);
     const hs = await haftaSifirlamaKapsamli(yeni);
     const guncelOto = otoSifirlamaBellek.map || otoMap;
     await env.DB.batch(SAGLAYICILAR.map((s) => {
       const wk = weekStartSaglayici(now, yeni, guncelOto, s);
-      return s === "claude" ? limitLogYenile(env, wk) : saglayiciLimitLogYenile(env, s, wk);
+      const etkinAlt = etkinDonemAltSinir(yeni, s, wk, wk + WEEK);
+      const ekTaban = Math.max(saglayiciTabanOf(yeni, s, wk), etkinAlt > wk ? etkinAlt : 0);
+      return s === "claude" ? limitLogYenile(env, wk, ekTaban) : saglayiciLimitLogYenile(env, s, wk, ekTaban);
     }));
     return json({ tamam: true, ayar: ayarKapsamaGore(yeni, erisim), haftaSifirlama: hs, now });
   }
   if (path === "/api/yonetim/kod" && req.method === "POST") {
-    const b = await req.json();
     const l = String(b.label || "").trim().slice(0, 40);
     if (!l) return json({ hata: "Bilgisayara bir ad ver." }, 400);
     const uye = String(b.uye_id || "");
@@ -2990,8 +4494,13 @@ async function handleAdmin(req, env, path, url, erisim) {
     if (b.izinli_saglayici !== undefined) {
       paket = paketNormalize(b.izinli_saglayici);
       if (!paket) return json({ hata: "En az bir veri sağlayıcısı seçin." }, 400);
+    } else if (uye) {
+      const uyeOfisMap = await uyeOfisHaritasiGetir(env, now);
+      const uyeSet = uyeOfisMap.get(uye);
+      const uyeOfisler = uyeSet ? [...uyeSet].map((s) => ({ saglayici: s })) : [];
+      paket = await varsayilanUyePaketi(env, uye, uyeOfisler);
     } else {
-      paket = uye ? await varsayilanUyePaketi(env, uye, []) : "cgm";
+      paket = "cgm";
     }
     const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     const s = [...crypto.getRandomValues(new Uint8Array(10))].map((x) => alphabet[x % alphabet.length]).join("");
@@ -3029,69 +4538,90 @@ async function handleAdmin(req, env, path, url, erisim) {
   if (path === "/api/yonetim/fiyatlar/yenile" && req.method === "POST") return json(await fiyatYenile(env));
   // Elle Fable sıfırlaması sonrası: bu t'den önceki okumalar etkin değerde yok sayılır (0 = kaldır)
   if (path === "/api/yonetim/limit-taban" && req.method === "POST") {
-    const b = await req.json();
     if (!Number.isSafeInteger(b.t) || b.t < 0 || b.t > now + 300) return json({ hata: "t geçersiz." }, 400);
     const wk = weekStartSaglayici(Number.isSafeInteger(b.week) ? b.week : now, sistemAyar, otoMap, "claude");
     await limitTabanYaz(env, wk, b.t);
-    asimOnbellek = null;
+    asimOnbellekTemizle();
     return json({ tamam: true, week: wk, taban_t: b.t });
   }
+  // Sağlayıcı bazında hesap değişimi / dönem başlangıç kesimi: bu andan önceki saatlik/5dk harcama yeni hesabın haftasına katılmaz (0 = kaldır)
+  if (path === "/api/yonetim/kullanim-taban" && req.method === "POST") {
+    const sgl = String(b.saglayici || "");
+    if (!SAGLAYICILAR.includes(sgl)) return json({ hata: "Geçersiz sağlayıcı." }, 400);
+    const t = b.t === null || b.t === 0 ? 0 : Number(b.t);
+    if (!Number.isSafeInteger(t) || (t !== 0 && (t < 1600000000 || t > now + 300))) {
+      return json({ hata: "Başlangıç zamanı geçersiz." }, 400);
+    }
+    const yeniAyar = await ayarKaydet(env, { saglayiciKullanimTaban: { [sgl]: t } });
+    const wk = weekStartSaglayici(now, yeniAyar, otoMap, sgl);
+    const etkinAlt = etkinDonemAltSinir(yeniAyar, sgl, wk, wk + WEEK);
+    const ekTaban = Math.max(saglayiciTabanOf(yeniAyar, sgl, wk), etkinAlt > wk ? etkinAlt : 0);
+    await (sgl === "claude" ? limitLogYenile(env, wk, ekTaban) : saglayiciLimitLogYenile(env, sgl, wk, ekTaban)).run();
+    asimOnbellekTemizle();
+    return json({ tamam: true, saglayici: sgl, kullanim_taban_t: t });
+  }
   if (path === "/api/yonetim/cihazlar" && req.method === "GET") {
-    const { results } = await env.DB.prepare("SELECT id, label, created_at, last_seen, client_ver, os, uye_id, izinli_saglayici, calisan_paket FROM devices ORDER BY created_at").all();
+    const { results } = await env.DB.prepare("SELECT id, label, created_at, last_seen, client_ver, os, uye_id, izinli_saglayici, calisan_paket, bildirim_mod FROM devices ORDER BY created_at").all();
     return json((results || []).map((d) => ({
       ...d,
       izinli_saglayici: cihazEtkinPaket(d.izinli_saglayici),
       calisan_paket: d.calisan_paket || "",
+      bildirim_mod: bildirimModTemizle(d.bildirim_mod),
     })));
   }
   if (path === "/api/yonetim/cihaz-izin" && req.method === "POST") {
-    const b = await req.json();
-    return cihazIzinUygula(env, b.device_id || b.id, b.izinli_saglayici);
+    return cihazIzinUygula(env, b.device_id || b.id, b.izinli_saglayici, admin ? null : erisim.gor);
+  }
+  if (path === "/api/yonetim/cihaz-bildirim" && req.method === "POST") {
+    return cihazBildirimUygula(env, b.device_id || b.id, b.bildirim_mod);
   }
   if (path === "/api/yonetim/cihaz-adlandir" && req.method === "POST") {
-    const { id, label } = await req.json();
-    const l = String(label || "").trim().slice(0, 40);
+    const l = String(b.label || "").trim().slice(0, 40);
     if (!l) return json({ hata: "Ad boş olamaz." }, 400);
-    const r = await env.DB.prepare("UPDATE devices SET label = ? WHERE id = ?").bind(l, String(id)).run();
-    asimOnbellek = null;
+    const r = await env.DB.prepare("UPDATE devices SET label = ? WHERE id = ?").bind(l, String(b.id || "")).run();
+    asimOnbellekTemizle();
     return r.meta.changes ? json({ tamam: true }) : json({ hata: "bulunamadı" }, 404);
   }
   if (path === "/api/yonetim/uye" && req.method === "POST") {
-    const ad = String((await req.json()).ad || "").trim().slice(0, 40);
+    const ad = String(b.ad || "").trim().slice(0, 40);
     if (!ad) return json({ hata: "Üyeye bir ad ver." }, 400);
     if (await env.DB.prepare("SELECT 1 FROM uyeler WHERE ad = ?").bind(ad).first()) return json({ hata: "Bu adla bir üye zaten var." }, 409);
     const id = toHex(crypto.getRandomValues(new Uint8Array(8)));
     await env.DB.prepare("INSERT INTO uyeler (id, ad, created_at) VALUES (?,?,?)").bind(id, ad, now).run();
-    asimOnbellek = null;
+    asimOnbellekTemizle();
     return json({ id, ad });
   }
   if (path === "/api/yonetim/uye-adlandir" && req.method === "POST") {
-    const b = await req.json();
     const ad = String(b.ad || "").trim().slice(0, 40);
     if (!ad) return json({ hata: "Ad boş olamaz." }, 400);
-    if (await env.DB.prepare("SELECT 1 FROM uyeler WHERE ad = ? AND id != ?").bind(ad, String(b.id)).first()) return json({ hata: "Bu adla bir üye zaten var." }, 409);
-    const r = await env.DB.prepare("UPDATE uyeler SET ad = ? WHERE id = ?").bind(ad, String(b.id)).run();
-    asimOnbellek = null;
+    if (await env.DB.prepare("SELECT 1 FROM uyeler WHERE ad = ? AND id != ?").bind(ad, String(b.id || "")).first()) return json({ hata: "Bu adla bir üye zaten var." }, 409);
+    const r = await env.DB.prepare("UPDATE uyeler SET ad = ? WHERE id = ?").bind(ad, String(b.id || "")).run();
+    asimOnbellekTemizle();
     return r.meta.changes ? json({ tamam: true }) : json({ hata: "bulunamadı" }, 404);
   }
   if (path === "/api/yonetim/uye-sil" && req.method === "POST") {
-    const id = String((await req.json()).id || "");
+    const id = String(b.id || "");
+    if (!id) return json({ hata: "Üye bulunamadı." }, 400);
     if (await env.DB.prepare("SELECT 1 FROM devices WHERE uye_id = ?").bind(id).first()) return json({ hata: "Önce bu üyenin bilgisayarlarını başka üyeye taşı." }, 409);
-    await env.DB.prepare("DELETE FROM uyeler WHERE id = ?").bind(id).run();
-    asimOnbellek = null;
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM uyeler WHERE id = ?").bind(id),
+      env.DB.prepare("UPDATE kullanicilar SET uye_id = '' WHERE uye_id = ?").bind(id),
+      env.DB.prepare("DELETE FROM pair_codes WHERE uye_id = ?").bind(id),
+    ]);
+    const temizAyar = ayarAnahtarSil(sistemAyar, id);
+    if (temizAyar) await ayarKaydet(env, temizAyar);
+    asimOnbellekTemizle();
     return json({ tamam: true });
   }
   if (path === "/api/yonetim/cihaz-uye" && req.method === "POST") {
-    const b = await req.json();
     const uye = String(b.uye_id || "");
     if (uye && !(await env.DB.prepare("SELECT 1 FROM uyeler WHERE id = ?").bind(uye).first())) return json({ hata: "Üye bulunamadı." }, 400);
-    const r = await env.DB.prepare("UPDATE devices SET uye_id = ? WHERE id = ?").bind(uye, String(b.id)).run();
-    asimOnbellek = null;
+    const r = await env.DB.prepare("UPDATE devices SET uye_id = ? WHERE id = ?").bind(uye, String(b.id || "")).run();
+    asimOnbellekTemizle();
     return r.meta.changes ? json({ tamam: true }) : json({ hata: "bulunamadı" }, 404);
   }
   // Claude haftalık ve/veya 5 saatlik limit yüzdesi elle düzeltilebilir veya sıfırlanabilir.
   if (path === "/api/yonetim/claude-yuzde" && req.method === "POST") {
-    const b = await req.json();
     const wk = weekStartSaglayici(now, sistemAyar, otoMap, "claude");
     if (b.pct === null && (b.h_pct === null || b.h_pct === undefined)) {
       const stmts = [
@@ -3101,7 +4631,11 @@ async function handleAdmin(req, env, path, url, erisim) {
       if (b.tabanSifirla !== false) {
         stmts.push(env.DB.prepare("INSERT INTO hafta_ayar (week, fable_ayri, limit_taban_t) VALUES (?,0,0) ON CONFLICT(week) DO UPDATE SET limit_taban_t = 0").bind(wk));
       }
-      stmts.push(limitLogYenile(env, wk));
+      const ekClTaban = Math.max(
+        etkinDonemAltSinir(sistemAyar, "claude", wk, wk + WEEK) > wk ? etkinDonemAltSinir(sistemAyar, "claude", wk, wk + WEEK) : 0,
+        b.tabanSifirla === false ? saglayiciTabanOf(sistemAyar, "claude", wk) : 0
+      );
+      stmts.push(limitLogYenile(env, wk, ekClTaban));
       const sonCihaz = await env.DB.prepare("SELECT device_id, t, ham FROM limit_gecmis WHERE device_id != '' AND device_id != 'fable' AND w_pct IS NOT NULL ORDER BY t DESC LIMIT 1").first();
       if (sonCihaz && sonCihaz.ham) {
         stmts.push(env.DB.prepare("INSERT INTO limit_okuma (id, okundu_at, device_id, ham) VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET okundu_at = excluded.okundu_at, device_id = excluded.device_id, ham = excluded.ham")
@@ -3110,7 +4644,7 @@ async function handleAdmin(req, env, path, url, erisim) {
         stmts.push(env.DB.prepare("DELETE FROM limit_okuma WHERE id = 1 AND device_id = ''"));
       }
       await env.DB.batch(stmts);
-      asimOnbellek = null;
+      asimOnbellekTemizle();
       return json({ tamam: true });
     }
     const wVar = b.pct !== undefined && b.pct !== null;
@@ -3150,12 +4684,11 @@ async function handleAdmin(req, env, path, url, erisim) {
       );
     }
     await env.DB.batch(stmts);
-    asimOnbellek = null;
+    asimOnbellekTemizle();
     return json({ tamam: true });
   }
   // Fable haftalık yüzdesi elle girilir (Claude'un üst menüsünde görünen değer). null: bu haftanın elle girişini sil.
   if (path === "/api/yonetim/fable-yuzde" && req.method === "POST") {
-    const b = await req.json();
     const wk = weekStartSaglayici(now, sistemAyar, otoMap, "claude");
     if (b.pct === null) {
       await env.DB.prepare("DELETE FROM limit_gecmis WHERE device_id IN ('', 'fable') AND t >= ? AND w_pct IS NULL AND ham LIKE '%fable%'").bind(wk).run();
@@ -3165,67 +4698,114 @@ async function handleAdmin(req, env, path, url, erisim) {
       await env.DB.prepare("INSERT OR REPLACE INTO limit_gecmis (device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES ('fable', ?, NULL, NULL, NULL, NULL, ?)")
         .bind(now, JSON.stringify({ "model_fable.used_percentage": pct })).run();
     }
-    asimOnbellek = null;
+    asimOnbellekTemizle();
     return json({ tamam: true });
   }
-  // ChatGPT / Gemini haftalık limit yüzdesi elle girilebilir veya sıfırlanabilir.
+  // ChatGPT / Gemini haftalık limit yüzdesi (Gemini'de ayrıca Claude & GPT 3P havuzu) elle girilebilir veya sıfırlanabilir.
   if (path === "/api/yonetim/saglayici-yuzde" && req.method === "POST") {
-    const b = await req.json();
     const sgl = String(b.saglayici || "");
     if (sgl !== "chatgpt" && sgl !== "gemini") return json({ hata: "Geçersiz sağlayıcı." }, 400);
     const wk = weekStartSaglayici(now, sistemAyar, otoMap, sgl);
-    if (b.pct === null) {
-      await env.DB.batch([
-        env.DB.prepare("DELETE FROM saglayici_limit_gecmis WHERE saglayici = ? AND device_id = '' AND t >= ?").bind(sgl, wk),
-        env.DB.prepare("DELETE FROM saglayici_limit_log WHERE saglayici = ? AND week = ?").bind(sgl, wk),
-        saglayiciLimitLogYenile(env, sgl, wk),
-      ]);
-      okumaOnbellekTemizle(false);
-      return json({ tamam: true });
+    const wSifirla = b.pct === null;
+    const cSifirla = sgl === "gemini" && (b.cpct === null || (wSifirla && b.cpct === undefined));
+    const wVar = b.pct !== undefined && b.pct !== null;
+    const cVar = sgl === "gemini" && b.cpct !== undefined && b.cpct !== null;
+    if (!wSifirla && !cSifirla && !wVar && !cVar) {
+      return json({ hata: "En az bir yüzde değeri girin." }, 400);
     }
-    if (typeof b.pct !== "number" || !Number.isFinite(b.pct) || b.pct < 0 || b.pct > 100) {
+    if (wVar && (typeof b.pct !== "number" || !Number.isFinite(b.pct) || b.pct < 0 || b.pct > 100)) {
       return json({ hata: "Yüzde 0 ile 100 arasında olmalı." }, 400);
     }
-    const pct = Math.round(b.pct * 10) / 10;
-    const sonOto = await env.DB.prepare("SELECT MAX(w_reset) AS wr FROM saglayici_limit_gecmis WHERE saglayici = ? AND t >= ? AND t < ? AND device_id != '' AND w_reset IS NOT NULL")
-      .bind(sgl, wk, wk + WEEK).first();
-    const wr = sonOto && Number.isFinite(sonOto.wr) ? sonOto.wr : wk + WEEK;
-    const stmts = [
-      env.DB.prepare("DELETE FROM saglayici_limit_gecmis WHERE saglayici = ? AND device_id = '' AND t >= ?").bind(sgl, wk),
-    ];
-    if (b.eskiSil === true) {
-      stmts.push(env.DB.prepare("DELETE FROM saglayici_limit_gecmis WHERE saglayici = ? AND t >= ? AND w_pct > ?").bind(sgl, wk, pct));
+    if (cVar && (typeof b.cpct !== "number" || !Number.isFinite(b.cpct) || b.cpct < 0 || b.cpct > 100)) {
+      return json({ hata: "Claude & GPT yüzdesi 0 ile 100 arasında olmalı." }, 400);
     }
-    stmts.push(
-      env.DB.prepare("INSERT OR REPLACE INTO saglayici_limit_gecmis (saglayici, device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?, '', ?, ?, ?, NULL, NULL, ?)")
-        .bind(sgl, now, pct, wr, JSON.stringify({ "seven_day.used_percentage": pct, "seven_day.resets_at": wr, manual: 1 })),
-      env.DB.prepare("INSERT INTO saglayici_limit_log (saglayici, week, pct, set_at) VALUES (?,?,?,?) ON CONFLICT(saglayici, week) DO UPDATE SET pct = excluded.pct, set_at = excluded.set_at")
-        .bind(sgl, wk, pct, now)
-    );
-    await env.DB.batch(stmts);
-    okumaOnbellekTemizle(false);
+    const stmts = [];
+    const tabanMutasyonlar = [];
+    if (wSifirla) {
+      const ktSgl = etkinDonemAltSinir(sistemAyar, sgl, wk, wk + WEEK);
+      const ekSglTaban = Math.max(ktSgl > wk ? ktSgl : 0, b.tabanSifirla === false ? saglayiciTabanOf(sistemAyar, sgl, wk) : 0);
+      stmts.push(
+        env.DB.prepare("DELETE FROM saglayici_limit_gecmis WHERE saglayici = ? AND device_id = '' AND t >= ?").bind(sgl, wk),
+        env.DB.prepare("DELETE FROM saglayici_limit_log WHERE saglayici = ? AND week = ?").bind(sgl, wk),
+        saglayiciLimitLogYenile(env, sgl, wk, ekSglTaban)
+      );
+      if (b.tabanSifirla !== false) tabanMutasyonlar.push([sgl, wk, 0]);
+    } else if (wVar) {
+      const pct = Math.round(b.pct * 10) / 10;
+      const sonOto = await env.DB.prepare("SELECT MAX(w_reset) AS wr FROM saglayici_limit_gecmis WHERE saglayici = ? AND t >= ? AND t < ? AND device_id NOT IN ('', '3p') AND w_reset IS NOT NULL")
+        .bind(sgl, wk, wk + WEEK).first();
+      const wr = sonOto && Number.isFinite(sonOto.wr) ? sonOto.wr : wk + WEEK;
+      stmts.push(
+        env.DB.prepare("DELETE FROM saglayici_limit_gecmis WHERE saglayici = ? AND device_id = '' AND t >= ?").bind(sgl, wk)
+      );
+      if (b.eskiSil === true) {
+        stmts.push(env.DB.prepare("DELETE FROM saglayici_limit_gecmis WHERE saglayici = ? AND device_id != '3p' AND t >= ? AND w_pct > ?").bind(sgl, wk, pct));
+      }
+      const hamW = { "seven_day.used_percentage": pct, "seven_day.resets_at": wr, manual: 1 };
+      if (sgl === "gemini") {
+        hamW["agy_gemini.used_percentage"] = pct;
+        hamW["agy_gemini.resets_at"] = wr;
+      }
+      stmts.push(
+        env.DB.prepare("INSERT OR REPLACE INTO saglayici_limit_gecmis (saglayici, device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?, '', ?, ?, ?, NULL, NULL, ?)")
+          .bind(sgl, now, pct, wr, JSON.stringify(hamW)),
+        env.DB.prepare("INSERT INTO saglayici_limit_log (saglayici, week, pct, set_at) VALUES (?,?,?,?) ON CONFLICT(saglayici, week) DO UPDATE SET pct = excluded.pct, set_at = excluded.set_at")
+          .bind(sgl, wk, pct, now)
+      );
+      if (b.tabanKorun !== true) tabanMutasyonlar.push([sgl, wk, now]);
+    }
+    if (cSifirla) {
+      stmts.push(
+        env.DB.prepare("DELETE FROM saglayici_limit_gecmis WHERE saglayici = 'gemini' AND device_id = '3p' AND t >= ?").bind(wk - WEEK)
+      );
+      if (b.tabanSifirla !== false) tabanMutasyonlar.push(["gemini_3p", wk, 0]);
+    } else if (cVar) {
+      const cpct = Math.round(b.cpct * 10) / 10;
+      const son3pRows = await env.DB.prepare("SELECT ham FROM saglayici_limit_gecmis WHERE saglayici = 'gemini' AND t >= ? AND device_id NOT IN ('', '3p') AND ham LIKE '%agy_claude%' ORDER BY t DESC LIMIT 10")
+        .bind(wk - WEEK).all();
+      let cWr = wk + WEEK;
+      for (const r of son3pRows.results || []) {
+        try {
+          const h = JSON.parse(r.ham || "{}");
+          const aday = h["agy_claude.resets_at"];
+          if (Number.isFinite(aday) && aday > now) { cWr = aday; break; }
+        } catch {}
+      }
+      stmts.push(
+        env.DB.prepare("DELETE FROM saglayici_limit_gecmis WHERE saglayici = 'gemini' AND device_id = '3p' AND t >= ?").bind(wk - WEEK),
+        env.DB.prepare("INSERT OR REPLACE INTO saglayici_limit_gecmis (saglayici, device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES ('gemini', '3p', ?, NULL, NULL, NULL, NULL, ?)")
+          .bind(now, JSON.stringify({ "agy_claude.used_percentage": cpct, "agy_claude.resets_at": cWr, manual_3p: 1 }))
+      );
+      if (b.tabanKorun !== true) tabanMutasyonlar.push(["gemini_3p", wk, now]);
+    }
+    if (stmts.length) await env.DB.batch(stmts);
+    if (tabanMutasyonlar.length) await saglayiciTabanGuncelle(env, tabanMutasyonlar);
+    else await onbellekSurumArttir(env);
     return json({ tamam: true });
   }
   // Ortak hesap kilidini sıfırla: bir sonraki gönderimde gelen ilk geçerli hesap yeni ortak hesap olur.
   if (path === "/api/yonetim/hesap-kilit-sifirla" && req.method === "POST") {
-    const b = await req.json();
     const sgl = String(b.saglayici || "");
     if (!SAGLAYICILAR.includes(sgl)) return json({ hata: "Geçersiz sağlayıcı." }, 400);
     const { results: devs } = await env.DB.prepare("SELECT id, srv_flags FROM devices WHERE srv_flags LIKE ?")
       .bind(`%farkli_hesap_${sgl}%`).all();
-    const stmts = [env.DB.prepare("DELETE FROM hesap_kilit WHERE saglayici = ?").bind(sgl)];
+    const stmts = [
+      env.DB.prepare("DELETE FROM hesap_kilit WHERE saglayici = ?").bind(sgl),
+      env.DB.prepare("DELETE FROM oto_hafta_sifirlama WHERE saglayici = ?").bind(sgl),
+    ];
     for (const dv of devs) {
       let sf = [];
       try { sf = JSON.parse(dv.srv_flags || "[]").filter((x) => x.k !== "farkli_hesap_" + sgl); } catch {}
       stmts.push(env.DB.prepare("UPDATE devices SET srv_flags = ? WHERE id = ?").bind(JSON.stringify(sf), dv.id));
     }
     await env.DB.batch(stmts);
-    okumaOnbellekTemizle(false);
+    otoSifirlamaBellek = { t: 0, map: null };
+    asimOnbellekTemizle();
+    await onbellekSurumArttir(env);
     return json({ tamam: true });
   }
   // Ortak hesap kilidini listeden seçilen veya elle girilen bir e-posta adresine (veya 16-hex özete) sabitle.
   if (path === "/api/yonetim/hesap-kilit-ayarla" && req.method === "POST") {
-    const b = await req.json();
     const sgl = String(b.saglayici || "");
     if (!SAGLAYICILAR.includes(sgl)) return json({ hata: "Geçersiz sağlayıcı." }, 400);
     let eposta = epostaTemizle(b.eposta);
@@ -3258,10 +4838,21 @@ async function handleAdmin(req, env, path, url, erisim) {
     const ortakAd = eposta || ("#" + ozet.slice(0, 8));
     const kilitAktif = !(sistemAyar.hesapKilitAktif && sistemAyar.hesapKilitAktif[sgl] === false);
 
+    const eskiKilit = await env.DB.prepare("SELECT hesap_ozet, eposta FROM hesap_kilit WHERE saglayici = ?").bind(sgl).first();
+    const eskiKilitOzet = (eskiKilit && eskiKilit.hesap_ozet) || "";
+    const eskiKilitEp = epostaTemizle(eskiKilit && eskiKilit.eposta);
+    const hesapDegisti =
+      !!eskiKilit &&
+      ((ozet && eskiKilitOzet && ozet !== eskiKilitOzet) || (eposta && eskiKilitEp && eposta !== eskiKilitEp));
+
     const stmts = [
       env.DB.prepare("INSERT INTO hesap_kilit (saglayici, hesap_ozet, eposta, etiket, kilitlendi_at, cihaz_id) VALUES (?,?,?,?,?,?) ON CONFLICT(saglayici) DO UPDATE SET hesap_ozet = excluded.hesap_ozet, eposta = excluded.eposta, etiket = excluded.etiket, kilitlendi_at = excluded.kilitlendi_at, cihaz_id = excluded.cihaz_id")
         .bind(sgl, ozet, eposta, etiket, now, cihazId),
     ];
+    if (hesapDegisti) {
+      // Ortak hesap değiştiğinde eski hesabın haftalık sıfırlama zamanı yeni hesaba taşınmasın
+      stmts.push(env.DB.prepare("DELETE FROM oto_hafta_sifirlama WHERE saglayici = ?").bind(sgl));
+    }
     for (const dv of devs) {
       let hObj = {}, epObj = {}, sf = [];
       try { hObj = JSON.parse(dv.hesaplar || "{}") || {}; } catch {}
@@ -3270,12 +4861,19 @@ async function handleAdmin(req, env, path, url, erisim) {
       const dOz = typeof hObj[sgl] === "string" && SID_RE.test(hObj[sgl]) ? hObj[sgl] : "";
       const dEp = epostaTemizle(epObj[sgl]);
       const yeniSf = sf.filter((x) => x.k !== "farkli_hesap_" + sgl);
+      let epDegisti = false;
+      if (ozet && dOz === ozet && !dEp && eposta) {
+        epObj[sgl] = eposta;
+        epDegisti = true;
+      }
       if (kilitAktif && (dEp || dOz)) {
-        let uyumlu = true;
-        if (eposta && dEp) uyumlu = dEp === eposta;
-        else if (ozet && dOz) uyumlu = dOz === ozet;
+        const etkinDEp = epostaTemizle(epObj[sgl]);
+        const epCelisti = !!(eposta && etkinDEp && etkinDEp !== eposta);
+        const ozCelisti = !!(ozet && dOz && dOz !== ozet);
+        const enAzBiriEslesti = !!((eposta && etkinDEp === eposta) || (ozet && dOz === ozet));
+        const uyumlu = !epCelisti && !ozCelisti && enAzBiriEslesti;
         if (!uyumlu) {
-          const gelenAd = dEp || ("#" + dOz.slice(0, 8));
+          const gelenAd = etkinDEp || ("#" + dOz.slice(0, 8));
           yeniSf.push({
             k: "farkli_hesap_" + sgl,
             s: "b",
@@ -3283,34 +4881,61 @@ async function handleAdmin(req, env, path, url, erisim) {
           });
         }
       }
-      if (JSON.stringify(yeniSf) !== JSON.stringify(sf)) {
-        stmts.push(env.DB.prepare("UPDATE devices SET srv_flags = ? WHERE id = ?").bind(JSON.stringify(yeniSf), dv.id));
+      if (epDegisti || JSON.stringify(yeniSf) !== JSON.stringify(sf)) {
+        stmts.push(
+          env.DB.prepare("UPDATE devices SET hesap_eposta = ?, srv_flags = ? WHERE id = ?")
+            .bind(JSON.stringify(epObj), JSON.stringify(yeniSf), dv.id)
+        );
       }
     }
     await env.DB.batch(stmts);
-    okumaOnbellekTemizle(false);
+    asimOnbellekTemizle();
+    if (hesapDegisti) {
+      otoSifirlamaBellek = { t: 0, map: null };
+      if (b.eskiKullanimKoru !== true) {
+        const hamGecisT = Number(b.kullanim_taban_t);
+        const gecisT = Number.isSafeInteger(hamGecisT) && hamGecisT >= 1600000000 && hamGecisT <= now + 300
+          ? hamGecisT
+          : Math.max(1600000000, now - 60);
+        await ayarKaydet(env, { saglayiciKullanimTaban: { [sgl]: gecisT } });
+        return json({ tamam: true, eposta, ozet, kullanim_taban_t: gecisT });
+      }
+    }
+    await onbellekSurumArttir(env);
     return json({ tamam: true, eposta, ozet });
   }
   // Manuel kullanım ekleme / listeleme / silme (usage_h içinde sid = "manuel:...")
   if (path === "/api/yonetim/manuel-kullanim" && req.method === "GET") {
     await fiyatYukle(env);
     const { results } = await env.DB.prepare(
-      `SELECT u.device_id, COALESCE(d.label, 'Silinmiş bilgisayar') AS cihaz_ad, u.hour, u.model, u.sid,
+      `SELECT u.device_id, COALESCE(d.label, 'Silinmiş bilgisayar') AS cihaz_ad, d.izinli_saglayici, u.hour, u.model, u.sid,
               u.input, u.output, u.cw5m, u.cw1h, u.cr, u.messages, u.updated_at
          FROM usage_h u LEFT JOIN devices d ON d.id = u.device_id
         WHERE u.sid LIKE 'manuel:%' ORDER BY u.hour DESC, u.updated_at DESC LIMIT 200`
     ).all();
-    return json(results.map((r) => ({ ...r, usd: costOf(r), tok: r.input + r.output + r.cw5m + r.cw1h + r.cr })));
+    return json(results.map(({ izinli_saglayici, ...r }) => ({
+      ...r,
+      saglayici: saglayiciOf(r.model),
+      izinli_saglayici: izinli_saglayici ? cihazEtkinPaket(izinli_saglayici) : "",
+      usd: costOf(r),
+      tok: r.input + r.output + r.cw5m + r.cw1h + r.cr,
+    })));
   }
   if (path === "/api/yonetim/manuel-kullanim" && req.method === "POST") {
     await fiyatYukle(env);
-    const b = await req.json();
     const deviceId = String(b.device_id || "");
     const model = String(b.model || "").trim().toLowerCase();
     const hour = Number(b.hour);
     if (!/^[a-f0-9]{32}$/.test(deviceId)) return json({ hata: "Geçerli bir bilgisayar seçin." }, 400);
-    if (!(await env.DB.prepare("SELECT 1 FROM devices WHERE id = ?").bind(deviceId).first())) return json({ hata: "Bilgisayar bulunamadı." }, 404);
+    const dv = await env.DB.prepare("SELECT id, uye_id, izinli_saglayici FROM devices WHERE id = ?").bind(deviceId).first();
+    if (!dv) return json({ hata: "Bilgisayar bulunamadı." }, 404);
     if (!MODEL_RE.test(model)) return json({ hata: "Model adı geçersiz (yalnızca küçük harf, rakam, ., -, _)." }, 400);
+    const hedefSgl = saglayiciOf(model);
+    const uyeOfisMap = await uyeOfisHaritasiGetir(env, now);
+    const kayitliOfisler = cihazKayitliOfisler(dv.id, dv.uye_id, uyeOfisMap, sistemAyar, dv.izinli_saglayici);
+    if (!kayitliOfisler.has(hedefSgl)) {
+      return json({ hata: `Seçilen bilgisayar ${SAGLAYICI_AD[hedefSgl]} ofisinde kayıtlı değil. Önce bilgisayarın veri iznini veya üyenin ofis yetkisini açın.` }, 400);
+    }
     if (!Number.isSafeInteger(hour) || hour % 3600 !== 0 || hour < now - 366 * 86400 || hour > now + 7 * 86400) {
       return json({ hata: "Tarih/saat geçersiz." }, 400);
     }
@@ -3339,16 +4964,15 @@ async function handleAdmin(req, env, path, url, erisim) {
       `INSERT INTO usage_h (device_id, hour, model, sid, input, output, cw5m, cw1h, cr, messages, updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`
     ).bind(deviceId, hour, model, sid, inp, out, cw5, cw1, cr, msg, now).run();
-    asimOnbellek = null;
+    asimOnbellekTemizle();
     return json({ tamam: true, sid, usd: costOf({ model, input: inp, output: out, cw5m: cw5, cw1h: cw1, cr }) });
   }
   if (path === "/api/yonetim/manuel-kullanim-sil" && req.method === "POST") {
-    const b = await req.json();
     const sid = String(b.sid || "");
     if (!/^manuel:[a-f0-9]{10}$/.test(sid)) return json({ hata: "Yalnızca manuel kayıtlar silinebilir." }, 400);
     const r = await env.DB.prepare("DELETE FROM usage_h WHERE device_id = ? AND hour = ? AND model = ? AND sid = ?")
       .bind(String(b.device_id || ""), Number(b.hour || 0), String(b.model || ""), sid).run();
-    asimOnbellek = null;
+    asimOnbellekTemizle();
     return r.meta.changes ? json({ tamam: true }) : json({ hata: "Kayıt bulunamadı." }, 404);
   }
   // Veri dışa aktarma (gizli anahtar içermeden CSV ya da JSON)
@@ -3356,11 +4980,13 @@ async function handleAdmin(req, env, path, url, erisim) {
     await fiyatYukle(env);
     const bicim = url.searchParams.get("bicim") === "csv" ? "csv" : "json";
     const kapsam = url.searchParams.get("kapsam") === "hafta" ? "hafta" : "tumu";
-    const disSgl = saglayiciSec(url.searchParams.get("saglayici"));
+    const hamSgl = url.searchParams.get("saglayici");
+    const sglFiltreVar = !!(hamSgl && hamSgl !== "tumu" && SAGLAYICILAR.includes(hamSgl));
+    const disSgl = saglayiciSec(hamSgl);
     const baz = haftaSifirlamaBilgisi(sistemAyar, otoMap, disSgl, now).baz;
     const wk = weekStartFor(Number(url.searchParams.get("start")) || now, baz);
     const [devs, uyes, satirlar] = await Promise.all([
-      env.DB.prepare("SELECT id, label, os, client_ver, uye_id, created_at, last_seen FROM devices ORDER BY created_at").all(),
+      env.DB.prepare("SELECT id, label, os, client_ver, uye_id, izinli_saglayici, created_at, last_seen FROM devices ORDER BY created_at").all(),
       env.DB.prepare("SELECT id, ad FROM uyeler ORDER BY created_at").all(),
       kapsam === "hafta"
         ? env.DB.prepare(
@@ -3374,7 +5000,10 @@ async function handleAdmin(req, env, path, url, erisim) {
     ]);
     const uyeAd = new Map(uyes.results.map((u) => [u.id, u.ad]));
     const devMap = new Map(devs.results.map((d) => [d.id, d]));
-    const kayitlar = satirlar.results.map((r) => {
+    const suzulenSatirlar = sglFiltreVar
+      ? satirlar.results.filter((r) => saglayiciOf(r.model) === disSgl)
+      : satirlar.results;
+    const kayitlar = suzulenSatirlar.map((r) => {
       const d = devMap.get(r.device_id);
       const temizModel = tabanAd(r.model);
       return {
@@ -3394,34 +5023,41 @@ async function handleAdmin(req, env, path, url, erisim) {
       };
     });
     const damga = new Date(now * 1000).toISOString().slice(0, 10);
+    const dosyaEk = sglFiltreVar ? `${kapsam}-${disSgl}` : kapsam;
     if (bicim === "csv") {
       const baslik = ["saat_utc", "hour", "uye", "bilgisayar", "saglayici", "model", "usd", "input", "output", "cw5m", "cw1h", "cr", "messages"];
       const govde = "\uFEFF" + [baslik.join(","), ...kayitlar.map((k) => baslik.map((a) => csvKacis(k[a])).join(","))].join("\r\n");
       return new Response(govde, {
         headers: {
           "content-type": "text/csv; charset=utf-8",
-          "content-disposition": `attachment; filename="token-panosu-${kapsam}-${damga}.csv"`,
+          "content-disposition": `attachment; filename="token-panosu-${dosyaEk}-${damga}.csv"`,
           "cache-control": "no-store",
+          ...API_SEC_HEADERS,
         },
       });
     }
-    return new Response(JSON.stringify({ disa_aktarildi: new Date(now * 1000).toISOString(), kapsam, ayar: sistemAyar, uyeler: uyes.results, bilgisayarlar: devs.results, kayitlar }, null, 2), {
+    return new Response(JSON.stringify({
+      disa_aktarildi: new Date(now * 1000).toISOString(),
+      kapsam,
+      ...(sglFiltreVar ? { saglayici: disSgl } : {}),
+      ayar: ayarKapsamaGore(sistemAyar, erisim),
+      uyeler: uyes.results,
+      bilgisayarlar: devs.results.map((d) => ({ ...d, izinli_saglayici: cihazEtkinPaket(d.izinli_saglayici) })),
+      kayitlar,
+    }, null, 2), {
       headers: {
         "content-type": "application/json; charset=utf-8",
-        "content-disposition": `attachment; filename="token-panosu-${kapsam}-${damga}.json"`,
+        "content-disposition": `attachment; filename="token-panosu-${dosyaEk}-${damga}.json"`,
         "cache-control": "no-store",
+        ...API_SEC_HEADERS,
       },
     });
   }
   if (path === "/api/yonetim/cihaz-sil" && req.method === "POST") {
-    const { id } = await req.json();
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM devices WHERE id = ?").bind(String(id)),
-      env.DB.prepare("DELETE FROM usage_h WHERE device_id = ?").bind(String(id)),
-      env.DB.prepare("DELETE FROM usage_5m WHERE device_id = ?").bind(String(id)),
-      env.DB.prepare("DELETE FROM haric WHERE device_id = ?").bind(String(id)),
-    ]);
-    asimOnbellek = null;
+    const id = String(b.id || "").trim();
+    if (!/^[a-f0-9]{32}$/.test(id)) return json({ hata: "Geçerli bir bilgisayar seçin." }, 400);
+    await cihazTamSil(env, id);
+    asimOnbellekTemizle();
     return json({ tamam: true });
   }
   if (path === "/api/yonetim/bildirimler" && req.method === "GET") {
@@ -3435,7 +5071,6 @@ async function handleAdmin(req, env, path, url, erisim) {
     return json({ liste: results, toplam: t ? t.n : 0, now });
   }
   if (path === "/api/yonetim/bildirim" && req.method === "POST") {
-    const b = await req.json();
     const temiz = (x) => String(x == null ? "" : x).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/ {2,}/g, " ").trim();
     const baslik = temiz(b.baslik), metin = temiz(b.metin);
     if (baslik.length < 1 || baslik.length > 60) return json({ hata: "Başlık 1 ile 60 karakter arasında olmalı." }, 400);
@@ -3444,7 +5079,6 @@ async function handleAdmin(req, env, path, url, erisim) {
     return json({ tamam: true, id: r.meta.last_row_id });
   }
   if (path === "/api/yonetim/bildirim-sil" && req.method === "POST") {
-    const b = await req.json();
     if (!Number.isSafeInteger(b.id) || b.id < 1) return json({ hata: "geçersiz bildirim" }, 400);
     const r = await env.DB.prepare("DELETE FROM bildirimler WHERE id = ?").bind(b.id).run();
     return r.meta.changes ? json({ tamam: true }) : json({ hata: "bulunamadı" }, 404);
@@ -3455,7 +5089,6 @@ async function handleAdmin(req, env, path, url, erisim) {
     return json(results);
   }
   if (path === "/api/yonetim/haric" && req.method === "POST") {
-    const b = await req.json();
     const id = String(b.id || "");
     const oturum = String(b.oturum || "").trim().toLowerCase();
     if (!/^[a-f0-9]{32}$/.test(id)) return json({ hata: "geçersiz bilgisayar" }, 400);
@@ -3466,28 +5099,47 @@ async function handleAdmin(req, env, path, url, erisim) {
     await env.DB.prepare(
       "INSERT INTO haric (device_id, sid, added_at, note) VALUES (?,?,?,?) ON CONFLICT(device_id, sid) DO UPDATE SET note = excluded.note"
     ).bind(id, sid, now, not).run();
-    asimOnbellek = null;
+    asimOnbellekTemizle();
     return json({ tamam: true, sid: sid.slice(0, 8) });
   }
   if (path === "/api/yonetim/haric-sil" && req.method === "POST") {
-    const b = await req.json();
     const id = String(b.id || "");
     const sid = String(b.sid || "");
     if (!SID_RE.test(sid)) return json({ hata: "geçersiz oturum" }, 400);
     const r = await env.DB.prepare("DELETE FROM haric WHERE device_id = ? AND sid = ?").bind(id, sid).run();
-    asimOnbellek = null;
+    asimOnbellekTemizle();
     return r.meta.changes ? json({ tamam: true }) : json({ hata: "bulunamadı" }, 404);
   }
   return json({ hata: "bulunamadı" }, 404);
 }
 
-const SEC_HEADERS = {
-  "content-security-policy":
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "no-referrer",
-  "x-frame-options": "DENY",
-};
+const APP_HTML = APP.replace(/\r\n?/g, "\n");
+let secBasliklarBellek = null;
+async function uygulamaGuvenlikBasliklari() {
+  if (secBasliklarBellek) return secBasliklarBellek;
+  const scriptKaynagi = [];
+  const re = /<script>([\s\S]*?)<\/script>/g;
+  let m;
+  while ((m = re.exec(APP_HTML)) !== null) {
+    const ozet = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(m[1])));
+    let bin = "";
+    for (let i = 0; i < ozet.length; i++) bin += String.fromCharCode(ozet[i]);
+    scriptKaynagi.push(`'sha256-${btoa(bin)}'`);
+  }
+  const scriptDirektifi = scriptKaynagi.length ? scriptKaynagi.join(" ") : "'none'";
+  secBasliklarBellek = {
+    "content-security-policy":
+      `default-src 'none'; script-src ${scriptDirektifi}; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+    "strict-transport-security": "max-age=31536000; includeSubDomains",
+    "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "cross-origin-opener-policy": "same-origin-allow-popups",
+    "cross-origin-resource-policy": "same-origin",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "x-frame-options": "DENY",
+  };
+  return secBasliklarBellek;
+}
 const APP_ROUTES = /^\/(kurulum|giris|sifre|pano(\/.*)?)?$/;
 
 export default {
@@ -3496,15 +5148,20 @@ export default {
     const p = url.pathname;
     try {
       if ((req.method === "GET" || req.method === "HEAD") && APP_ROUTES.test(p)) {
-        return new Response(req.method === "HEAD" ? null : APP, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...SEC_HEADERS } });
+        const secHeaders = await uygulamaGuvenlikBasliklari();
+        return new Response(req.method === "HEAD" ? null : APP_HTML, {
+          headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...secHeaders },
+        });
       }
       if (p === "/guncelle/manifest.json" && (req.method === "GET" || req.method === "HEAD")) {
-        return new Response(req.method === "HEAD" ? null : JSON.stringify({ ikili: MANIFEST.ikili || null }), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+        return new Response(req.method === "HEAD" ? null : JSON.stringify({ ikili: MANIFEST.ikili || null }), {
+          headers: { "content-type": "application/json", "cache-control": "no-store", ...API_SEC_HEADERS },
+        });
       }
       if ((p === "/kur.sh" || p === "/kur.ps1") && (req.method === "GET" || req.method === "HEAD")) {
         const betik = (p === "/kur.sh" ? KUR_SH : KUR_PS1).replace(/^\uFEFF/, "").replaceAll(VARSAYILAN_ORIGIN, url.origin);
         return new Response(req.method === "HEAD" ? null : betik, {
-          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" },
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...API_SEC_HEADERS },
         });
       }
       await semaHazirla(env);
@@ -3512,13 +5169,16 @@ export default {
       if (p === "/api/gonder" && req.method === "POST") return await handleIngest(req, env, ctx);
       if (p === "/api/eslestir" && req.method === "POST") return await handlePair(req, env);
       if (p === "/api/giris" && req.method === "POST") {
-        if (!sameOrigin(req, url)) return json({ hata: "yetkisiz" }, 403);
+        if (!tarayiciPostGuvenliMi(req, url, true)) return json({ hata: "yetkisiz" }, 403);
         return await handleLogin(req, env);
       }
-      if (p === "/api/cikis" && req.method === "POST") return json({ tamam: true }, 200, { "set-cookie": cookie("", 0) });
-      if (req.method === "POST" && !sameOrigin(req, url)) return json({ hata: "yetkisiz" }, 403);
+      if (p === "/api/cikis" && req.method === "POST") {
+        if (!tarayiciPostGuvenliMi(req, url, false)) return json({ hata: "yetkisiz" }, 403);
+        return json({ tamam: true }, 200, { "set-cookie": cookie("", 0), "clear-site-data": '"cookies"' });
+      }
+      if (req.method === "POST" && !tarayiciPostGuvenliMi(req, url, true)) return json({ hata: "yetkisiz" }, 403);
       if (p === "/api/kurulum" && req.method === "POST") return await handleKurulum(req, env);
-      if (p === "/api/token" && req.method === "GET") return await handleTokenBilgi(env, url);
+      if (p === "/api/token" && req.method === "GET") return await handleTokenBilgi(req, env, url);
       if (p === "/api/sifre-belirle" && req.method === "POST") return await handleSifreBelirle(req, env);
 
       const erisim = await erisimCoz(req, env);
@@ -3541,12 +5201,14 @@ export default {
       if ((p === "/api/hafta" || p === "/api/limit-analiz") && req.method === "GET") {
         const sgl = saglayiciSec(url.searchParams.get("saglayici"));
         if (!yetkili(erisim, sgl)) return json({ hata: `${SAGLAYICI_AD[sgl]} ofisine erişimin yok. Süper yöneticiden bu ofise eklenmeyi iste.`, kilitli: sgl }, 403);
-        return p === "/api/hafta" ? await handleWeek(env, url, ctx) : await handleLimitAnaliz(env, url, ctx);
+        return p === "/api/hafta" ? await handleWeek(env, url, ctx, erisim) : await handleLimitAnaliz(env, url, ctx);
       }
       if (p === "/api/hesap" || p.startsWith("/api/hesap/")) return await handleHesap(req, env, p, url, erisim);
       if (p.startsWith("/api/yonetim/")) {
         const res = await handleAdmin(req, env, p, url, erisim);
-        if (req.method === "POST" && res.status < 400) okumaOnbellekTemizle(true);
+        if (req.method === "POST" && res.status < 400 && p !== "/api/yonetim/ayarlar" && p !== "/api/yonetim/cihaz-izin" && p !== "/api/yonetim/cihaz-bildirim" && p !== "/api/yonetim/cihaz-sil") {
+          await onbellekSurumArttir(env);
+        }
         return res;
       }
       return json({ hata: "bulunamadı" }, 404);
@@ -3555,8 +5217,18 @@ export default {
       return json({ hata: "sunucu hatası" }, 500);
     }
   },
-  // Günlük fiyat yenileme (wrangler.toml: [triggers] crons)
+  // Günlük fiyat yenileme + geçici tablo temizliği (wrangler.toml: [triggers] crons)
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(semaHazirla(env).then(() => fiyatYenile(env)));
+    ctx.waitUntil(
+      semaHazirla(env).then(async () => {
+        await fiyatYenile(env);
+        const simdi = Math.floor(Date.now() / 1000);
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM usage_5m WHERE bucket < ?").bind(simdi - 8 * 86400),
+          env.DB.prepare("DELETE FROM pair_codes WHERE expires_at < ?").bind(simdi - 86400),
+          env.DB.prepare("DELETE FROM login_fail WHERE window_start < ?").bind(simdi - 86400),
+        ]).catch(() => {});
+      })
+    );
   },
 };
