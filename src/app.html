@@ -4458,12 +4458,13 @@ function officeScene(d, groups, perDev, liveSet, maxUsd, asanlar = new Map(), op
 const CLAUDE_FABLE_KOTA_CARPANI = 2.2;
 const kotaAgirlikOf = (model) => (/^claude-fable/i.test(String(model || "")) ? CLAUDE_FABLE_KOTA_CARPANI : 1);
 
-function dilimBirlestirUI(saatlikSatirlar, besDkSatirlar, ortakCihazSet, modelUygun = null) {
+function dilimBirlestirUI(saatlikSatirlar, besDkSatirlar, ortakCihazSet, modelUygun = null, agirlikFn = kotaAgirlikOf) {
   const saatlikMap = new Map();
   for (const r of saatlikSatirlar || []) {
     if (!r || !ortakCihazSet.has(r.device_id) || !Number.isFinite(r.hour) || !Number.isFinite(r.usd) || r.usd <= 0) continue;
     if (modelUygun && !modelUygun(r.model)) continue;
-    const u = r.usd * kotaAgirlikOf(r.model);
+    const w = agirlikFn ? agirlikFn(r.model) : 1;
+    const u = r.usd * w;
     if (!(u > 0)) continue;
     const k = `${r.device_id}|${r.hour}`;
     const mu = Number.isFinite(r.max_upd) ? r.max_upd : 0;
@@ -4479,7 +4480,8 @@ function dilimBirlestirUI(saatlikSatirlar, besDkSatirlar, ortakCihazSet, modelUy
   for (const r of besDkSatirlar || []) {
     if (!r || !ortakCihazSet.has(r.device_id) || !Number.isFinite(r.bucket) || !Number.isFinite(r.usd) || r.usd <= 0) continue;
     if (modelUygun && !modelUygun(r.model)) continue;
-    const u = r.usd * kotaAgirlikOf(r.model);
+    const w = agirlikFn ? agirlikFn(r.model) : 1;
+    const u = r.usd * w;
     if (!(u > 0)) continue;
     const saat = Math.floor(r.bucket / 3600) * 3600;
     const k = `${r.device_id}|${saat}`;
@@ -4615,6 +4617,48 @@ function kotaPaylastirUI({ seri = [], pct, setAt = 0, elle = false, bas = 0, son
   return { pct, byDevice, kayitsizPct: 0 };
 }
 
+function fableKotaPaylastirUI({ fseri = [], bas = 0, son = 0, dilimler = [] } = {}) {
+  const aktifSeri = (fseri || [])
+    .filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.pct) && (son <= 0 || p.t <= son))
+    .sort((a, b) => a.t - b.t);
+  const aralikTopla = (a, b) => {
+    const byDevice = {};
+    let toplam = 0;
+    if (b <= a) return { byDevice, toplam };
+    for (const s of dilimler || []) {
+      const ov = Math.max(0, Math.min(s.t + s.sure, b) - Math.max(s.t, a));
+      if (ov <= 0) continue;
+      const u = s.usd * (ov / s.sure);
+      if (u <= 0) continue;
+      byDevice[s.device_id] = (byDevice[s.device_id] || 0) + u;
+      toplam += u;
+    }
+    return { byDevice, toplam };
+  };
+  if (!aktifSeri.length) {
+    const bekleyen = aralikTopla(bas, son > bas ? son : bas);
+    return { pct: null, ft: null, byDevice: {}, sonrasiByDevice: bekleyen.byDevice, sonrasiUsd: bekleyen.toplam };
+  }
+  const sonNokta = aktifSeri[aktifSeri.length - 1];
+  const pay = kotaPaylastirUI({
+    seri: aktifSeri,
+    pct: sonNokta.pct,
+    setAt: sonNokta.t,
+    elle: false,
+    bas,
+    son: sonNokta.t,
+    dilimler,
+  });
+  const sonrasi = son > sonNokta.t ? aralikTopla(sonNokta.t, son) : { byDevice: {}, toplam: 0 };
+  return {
+    pct: sonNokta.pct,
+    ft: sonNokta.t,
+    byDevice: pay ? pay.byDevice : {},
+    sonrasiByDevice: sonrasi.byDevice,
+    sonrasiUsd: sonrasi.toplam,
+  };
+}
+
 function grupKotaHesapla(d, groups, gun = null) {
   const sgl = d.saglayici || "claude";
   const L = d.limit || null;
@@ -4635,8 +4679,23 @@ function grupKotaHesapla(d, groups, gun = null) {
 
   const usedByGroup = new Map();
   const cUsedByGroup = new Map();
+  const fUsedByGroup = new Map();
+  const fSonrasiByGroup = new Map();
   let kayitsizPct = 0;
   let cKayitsizPct = 0;
+  let fPct = null;
+  let fFt = null;
+  let fSonrasiUsd = 0;
+
+  let fSeriKaynak = [];
+  if (sgl === "claude" && L) {
+    if (Array.isArray(L.fseri) && L.fseri.length) {
+      fSeriKaynak = L.fseri;
+    } else if (canli) {
+      const fk = Object.keys(ham).find((k) => FABLE_RE.test(k) && k.endsWith("used_percentage") && Number.isFinite(ham[k]));
+      if (fk) fSeriKaynak = [{ t: Number.isFinite(L.ft) ? L.ft : son, pct: ham[fk] }];
+    }
+  }
 
   if (Array.isArray(d.hourly)) {
     if (pct !== null) {
@@ -4669,6 +4728,17 @@ function grupKotaHesapla(d, groups, gun = null) {
         }
       }
     }
+    if (sgl === "claude") {
+      const fDilimler = dilimBirlestirUI(d.hourly, d.kota5 || d.recent5, ortakCihazSet, (m) => FABLE_RE.test(m), () => 1);
+      const sf = fableKotaPaylastirUI({ fseri: fSeriKaynak, bas, son, dilimler: fDilimler });
+      fPct = sf.pct;
+      fFt = sf.ft;
+      fSonrasiUsd = sf.sonrasiUsd || 0;
+      for (const g of groups) {
+        fUsedByGroup.set(g.id, g.devs.reduce((a, dv) => a + (!ayriHesapMi(dv, sgl) ? (sf.byDevice[dv.id] || 0) : 0), 0));
+        fSonrasiByGroup.set(g.id, g.devs.reduce((a, dv) => a + (!ayriHesapMi(dv, sgl) ? (sf.sonrasiByDevice[dv.id] || 0) : 0), 0));
+      }
+    }
     if (sgl === "gemini" && agyClaudePct !== null) {
       if (canli && gun === null && L && L.agy3pPencere && L.agy3pPencere.byDevicePct) {
         cKayitsizPct = L.agy3pPencere.kayitsizPct || 0;
@@ -4694,17 +4764,18 @@ function grupKotaHesapla(d, groups, gun = null) {
         }
       }
     }
-    return { pct, usedByGroup, kayitsizPct, agyClaudePct, cUsedByGroup, cKayitsizPct };
+    return { pct, usedByGroup, kayitsizPct, agyClaudePct, cUsedByGroup, cKayitsizPct, fPct, fFt, fUsedByGroup, fSonrasiByGroup, fSonrasiUsd };
   }
 
   // Örnek/demo verisi (saatlik dizi yoksa): toplam $ payıyla orantılı hesap
   const devGrp = new Map();
-  for (const g of groups) { g._tmpU = 0; g._tmpG = 0; g._tmpC = 0; for (const dv of g.devs) if (!ayriHesapMi(dv, sgl)) devGrp.set(dv.id, g); }
+  for (const g of groups) { g._tmpU = 0; g._tmpG = 0; g._tmpC = 0; g._tmpF = 0; for (const dv of g.devs) if (!ayriHesapMi(dv, sgl)) devGrp.set(dv.id, g); }
   for (const r of (d.usage || [])) {
     if (gun !== null && r.d > gun) continue;
     const g = devGrp.get(r.device_id);
     if (!g) continue;
     g._tmpU += (r.usd || 0) * (sgl === "claude" ? kotaAgirlikOf(r.model) : 1);
+    if (sgl === "claude" && FABLE_RE.test(r.model)) g._tmpF += r.usd || 0;
     if (sgl === "gemini") {
       if (agyClaudeHavuzuMu(r.model)) g._tmpC += r.usd || 0;
       else g._tmpG += r.usd || 0;
@@ -4714,6 +4785,12 @@ function grupKotaHesapla(d, groups, gun = null) {
   const tU = ortak.reduce((a, g) => a + g._tmpU, 0);
   const tG = ortak.reduce((a, g) => a + g._tmpG, 0);
   const tC = ortak.reduce((a, g) => a + g._tmpC, 0);
+  const tF = ortak.reduce((a, g) => a + g._tmpF, 0);
+  const fAktif = fSeriKaynak.filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.pct) && (son <= 0 || p.t <= son));
+  if (fAktif.length) {
+    fPct = fAktif[fAktif.length - 1].pct;
+    fFt = fAktif[fAktif.length - 1].t;
+  }
   for (const g of groups) {
     if (pct !== null) {
       const u = sgl === "gemini"
@@ -4721,11 +4798,14 @@ function grupKotaHesapla(d, groups, gun = null) {
         : (tU > 0 ? pct * (g._tmpU / tU) : 0);
       usedByGroup.set(g.id, u);
     }
+    if (sgl === "claude" && fPct !== null && tF > 0) {
+      fUsedByGroup.set(g.id, fPct * (g._tmpF / tF));
+    }
     if (sgl === "gemini" && agyClaudePct !== null && tC > 0) {
       cUsedByGroup.set(g.id, agyClaudePct * (g._tmpC / tC));
     }
   }
-  return { pct, usedByGroup, kayitsizPct, agyClaudePct, cUsedByGroup, cKayitsizPct };
+  return { pct, usedByGroup, kayitsizPct, agyClaudePct, cUsedByGroup, cKayitsizPct, fPct, fFt, fUsedByGroup, fSonrasiByGroup, fSonrasiUsd };
 }
 
 // Limit payını aşan gruplar (bu hafta, en güncel okumaya göre):
@@ -4740,33 +4820,20 @@ function payAsanlar(d, groups) {
   const payMap = grupPaylari(groups, ayar, sgl);
   const tolerans = ayar && ayar.ofis && Number.isFinite(ayar.ofis.asimEsik) ? ayar.ofis.asimEsik : 0;
   const kota = grupKotaHesapla(d, groups, null);
-  const grupOf = new Map();
-  for (const g of groups) { g._f = 0; for (const x of g.devs) if (!ayriHesapMi(x, sgl)) grupOf.set(x.id, g); }
   const ekle = (id, kullanilan, hak) => {
     const sinir = hak + tolerans;
     if (kullanilan > 0 && kullanilan >= sinir - 0.005) out.set(id, Math.max(out.get(id) || 0, kullanilan - hak));
   };
-  const ham = L.ham || {};
-  if (sgl === "gemini") {
-    for (const g of groups) {
-      if (ayriHesapGrubuMu(g, sgl)) continue;
-      const hak = payMap.get(g.id) || 0;
-      const effHak = hak <= 0 ? 0 : hak;
-      const used = kota.usedByGroup.get(g.id) || 0;
-      if (kota.pct !== null) ekle(g.id, used, effHak);
-    }
-    return out;
-  }
-  for (const r of d.usage || []) if (FABLE_RE.test(r.model) && grupOf.has(r.device_id)) grupOf.get(r.device_id)._f += r.usd;
   const ortakGruplar = groups.filter((g) => !ayriHesapGrubuMu(g, sgl));
-  const toplamF = ortakGruplar.reduce((a, g) => a + g._f, 0);
-  const fk = Object.keys(ham).find((k) => FABLE_RE.test(k) && k.endsWith("used_percentage") && Number.isFinite(ham[k]));
   for (const g of ortakGruplar) {
     const hak = payMap.get(g.id) || 0;
     const effHak = hak <= 0 ? 0 : hak;
     const used = kota.usedByGroup.get(g.id) || 0;
     if (kota.pct !== null) ekle(g.id, used, effHak);
-    if (fk && toplamF > 0 && g._f > 0) ekle(g.id, ham[fk] * (g._f / toplamF), effHak);
+    if (sgl === "claude" && kota.fPct !== null) {
+      const fUsed = kota.fUsedByGroup.get(g.id) || 0;
+      if (fUsed > 0) ekle(g.id, fUsed, effHak);
+    }
   }
   return out;
 }
@@ -6218,12 +6285,14 @@ function limitPanel(d, perDev, gun = null) {
   const totalAgyClaude = ortakGruplar.reduce((a, g) => a + g.agyClaudeUsd, 0);
   const totalAgyGemini = ortakGruplar.reduce((a, g) => a + g.agyGeminiUsd, 0);
   const equal = ortakGruplar.length ? 100 / ortakGruplar.length : 0;
-  // Fable: yalnızca Anthropic'in bildirdiği gerçek yüzde kullanılır (tahmin yok). Pay = gerçek yüzde x üyenin Fable $ payı.
+  const kota = grupKotaHesapla(d, groups, gun);
+  // Fable: yalnızca Anthropic'in bildirdiği gerçek yüzde kullanılır (tahmin yok). Pay, son elle giriş anına (ft) kadar kilitlenir.
   const ham = L && L.ham ? L.ham : null;
-  const offKey = claudeMu && ham ? Object.keys(ham).find((k) => FABLE_RE.test(k) && k.endsWith("used_percentage") && Number.isFinite(ham[k])) : null;
-  const official = claudeMu ? (canli ? (offKey ? ham[offKey] : null) : seriAt(L && L.fseri, kesit)) : null;
-  const showF = claudeMu && n && pct !== null && official !== null;
-  const fableYok = claudeMu && n && pct !== null && official === null && totalF > 0;
+  const official = claudeMu ? kota.fPct : null;
+  const fableFt = claudeMu ? kota.fFt : null;
+  const fSonrasiUsd = claudeMu && gun === null && d.start === d.current ? (kota.fSonrasiUsd || 0) : 0;
+  const showF = claudeMu && n && official !== null;
+  const fableYok = claudeMu && n && official === null && totalF > 0;
   const gunT = gun === null ? 0 : d.start + gun * 86400;
   const gunAdi = gun === null ? "" : `${wd(gunT)} ${dShort(gunT)}`;
   const kesitOkuma = canli ? null : [...degisimNoktalari((L && L.seri) || [])].reverse().find((p) => p.t <= kesit);
@@ -6266,7 +6335,22 @@ function limitPanel(d, perDev, gun = null) {
       : g.agyClaudeUsd;
   }
   const totalCHavuz = ortakGruplar.reduce((a, g) => a + g.cHavuzUsd, 0);
-  const kota = grupKotaHesapla(d, groups, gun);
+  const fableCubukHtml = (g, fAllow) => {
+    if (showF) {
+      const fUsed = kota.fUsedByGroup.get(g.id) || 0;
+      const fSonrasi = gun === null && d.start === d.current ? (kota.fSonrasiByGroup.get(g.id) || 0) : 0;
+      const fBar = fAllow > 0 ? Math.min(100, (fUsed / fAllow) * 100) : (fUsed > 0 ? 100 : 0);
+      const fOver = fUsed > 0 && (fAllow <= 0 ? fUsed > 0.005 : fUsed >= fAllow + tolerans - 0.005);
+      const fSonrasiEk = fSonrasi >= 0.05 ? ` · +${money(fSonrasi)} yeni` : "";
+      const tip = `Fable${fableFt ? ` (${hm(fableFt)} girişine kadar)` : ""}: hakkı olan %${pctFmt(fAllow)} içinden %${pctFmt(fUsed)}${fSonrasi >= 0.05 ? ` · giriş sonrası +${money(fSonrasi)} güncellenmemiş Fable harcaması var` : ""}`;
+      return `<span class="fbar" role="img" aria-label="${esc(g.ad)}, ${esc(tip)}" title="${esc(tip)}"><i style="width:${fBar.toFixed(2)}%" class="${fOver ? "over" : ""}"></i></span>
+        <span class="flab" aria-hidden="true">Fable %${pctFmt(fUsed)} / %${pctFmt(fAllow)}${fSonrasiEk}</span>`;
+    }
+    if (fableYok && g.fusd >= 0.05) {
+      return `<span class="flab" aria-hidden="true">Fable % girilmedi · ${money(g.fusd)}</span>`;
+    }
+    return "";
+  };
   const rows = n ? [...groups].sort((a, b) => (
     pct !== null
       ? ((kota.usedByGroup.get(b.id) || 0) - (kota.usedByGroup.get(a.id) || 0) || b.usd - a.usd)
@@ -6287,7 +6371,9 @@ function limitPanel(d, perDev, gun = null) {
       const aria = `${g.ad}: haftalık harcama ${money(bazUsd)}${bazTop > 0 ? ` (%${pctFmt(payYuzde)} pay)` : ""}, kota hakkı %${pctFmt(hak)}`;
       const havuzAlt = sgl === "gemini" && g.cHavuzUsd > 0 ? ` · Claude &amp; GPT ${money(g.cHavuzUsd)}` : "";
       let ikincilSifirAna = "";
-      if (sgl === "gemini" && agyClaudePct !== null && (totalCHavuz > 0 || agyClaudePct > 0)) {
+      if (claudeMu) {
+        ikincilSifirAna = fableCubukHtml(g, hak);
+      } else if (sgl === "gemini" && agyClaudePct !== null && (totalCHavuz > 0 || agyClaudePct > 0)) {
         const cAllow = hak;
         const cUsed = kota.cUsedByGroup.get(g.id) || 0;
         const cBar = cAllow > 0 ? Math.min(100, (cUsed / cAllow) * 100) : (cUsed > 0 ? 100 : 0);
@@ -6304,14 +6390,8 @@ function limitPanel(d, perDev, gun = null) {
     const bar = hak > 0 ? Math.min(100, (used / hak) * 100) : (used > 0 ? 100 : 0);
     const over = used > 0 && (hak <= 0 ? used > 0.005 : used >= hak + tolerans - 0.005);
     let ikincilCubuk = "";
-    if (showF) {
-      const fAllow = hak;
-      const fUsed = totalF ? official * (g.fusd / totalF) : 0;
-      const fBar = fAllow > 0 ? Math.min(100, (fUsed / fAllow) * 100) : (fUsed > 0 ? 100 : 0);
-      const fOver = fAllow <= 0 ? fUsed > 0.005 : fUsed >= fAllow + tolerans - 0.005;
-      const tip = `Fable: hakkı olan %${pctFmt(fAllow)} içinden %${pctFmt(fUsed)}`;
-      ikincilCubuk = `<span class="fbar" role="img" aria-label="${esc(g.ad)}, ${esc(tip)}" title="${esc(tip)}"><i style="width:${fBar.toFixed(2)}%" class="${fOver ? "over" : ""}"></i></span>
-        <span class="flab" aria-hidden="true">Fable %${pctFmt(fUsed)} / %${pctFmt(fAllow)}</span>`;
+    if (claudeMu) {
+      ikincilCubuk = fableCubukHtml(g, hak);
     } else if (sgl === "gemini" && agyClaudePct !== null && (totalCHavuz > 0 || agyClaudePct > 0)) {
       const cAllow = hak;
       const cUsed = kota.cUsedByGroup.get(g.id) || 0;
@@ -6328,11 +6408,13 @@ function limitPanel(d, perDev, gun = null) {
       <span class="lmid"><span class="lbar" role="img" aria-label="${esc(g.ad)}: hakkı olan %${pctFmt(hak)} içinden %${pctFmt(used)} kullandı"><i style="width:${bar.toFixed(2)}%" class="${over ? "over" : ""}"></i></span>${ikincilCubuk}</span>
       <span class="lv"${claudeMu ? ` title="Her kota artışı yalnızca o aralıktaki aktif harcamalar arasında paylaştırılır; Fable API dolarına göre genel haftalık kotayı Opus'tan ~2 kat hızlı tüketir"` : ""}><b class="${over ? "bad" : ""}">%${pctFmt(used)}</b><small>hakkı %${pctFmt(hak)}${anaDolarNotu}</small></span></li>`;
   }).join("") : "";
+  const otoAna = !!(L && L.oto_var);
+  const oto3p = sgl === "gemini" ? !!(L && L.oto_3p_var) : true;
   const bosNot = claudeMu
-    ? "Henüz okunmadı. Yüzde, öncelikli olarak Claude masaüstü uygulamasından, uygulama kapalıysa yedek olarak Claude Code CLI'dan kendiliğinden gelir; dilersen aşağıdan doğrudan elle de girebilirsin."
+    ? "Henüz okunmadı. Yüzde, öncelikli olarak Claude masaüstü uygulamasından, uygulama kapalıysa yedek olarak Claude Code CLI'dan kendiliğinden gelir; veri gelene kadar aşağıdan elle girebilirsin."
     : sgl === "chatgpt"
-      ? "Codex CLI oturum dosyalarında yerel oran bilgisi bulunduğunda otomatik okunur; dilersen haftalık kullanım yüzdesini aşağıdan elle de girebilirsin."
-      : "Antigravity yerel veritabanından Gemini modelleri ve Claude & GPT özel kota pencereleri otomatik okunur; dilersen haftalık yüzdeyi aşağıdan elle de girebilirsin.";
+      ? "Codex CLI oturum dosyalarında yerel oran bilgisi bulunduğunda otomatik okunur; otomatik veri gelene kadar haftalık yüzdesini aşağıdan elle girebilirsin."
+      : "Antigravity yerel veritabanından Gemini modelleri ve Claude & GPT özel kota pencereleri otomatik okunur; otomatik veri gelene kadar aşağıdan elle girebilirsin.";
   const hsBilgi = d.haftaSifirlama && d.haftaSifirlama[sgl] ? d.haftaSifirlama[sgl] : null;
   const hsKaynakAd = hsBilgi
     ? (hsBilgi.kaynak === "otomatik_disk" ? "otomatik · diskten" : hsBilgi.kaynak === "otomatik_yedek" ? "otomatik · yedek" : "elle")
@@ -6344,13 +6426,16 @@ function limitPanel(d, perDev, gun = null) {
     : canliYedekPct !== null
       ? `%${pctFmt(canliYedekPct)} <small style="font-size:14px;font-weight:600;color:var(--ink-3)">(${canliYedekEtiket})</small>`
       : "Okunmadı";
-  const herhangiCanliKotaVar = pct !== null || canliYedekPct !== null || agyClaudePct !== null;
+  const herhangiCanliKotaVar = pct !== null || canliYedekPct !== null || agyClaudePct !== null || official !== null;
   const metaEtiketler = [
     when ? `<span class="pill">${esc(when)}</span>` : "",
     gun === null && d.start === d.current && hsBilgi && hsBilgi.sonrakiReset
       ? `<span class="pill" title="Haftalık ana limit penceresinin sıfırlanma zamanı">Sıfırlama: ${esc(gunAd(hsBilgi.sonrakiReset))} ${esc(hm(hsBilgi.sonrakiReset))} (${esc(hsKaynakAd)})</span>`
       : "",
     h5 !== null ? `<span class="pill pill-accent">5 saatlik pencere: %${pctFmt(h5)}${h5Reset ? ` (${esc(h5Reset)}'de sıfırlanır)` : ""}</span>` : "",
+    claudeMu && official !== null
+      ? `<span class="pill"${fSonrasiUsd >= 0.5 ? ` style="border-color:var(--warn,#d97706);color:var(--warn,#b45309)" title="Mevcut Fable payları son elle giriş anına (${esc(dTime(fableFt))}) kadar kilitlidir; sonradan yapılan harcamalar önceki payları sulandırmaz"` : ""}>Fable: %${pctFmt(official)}${canli && fableFt ? ` (${esc(ago(fableFt, d.now).t.replace(/^son veri\s*/, ""))}${fSonrasiUsd >= 0.5 ? ` · +${money(fSonrasiUsd)} yeni` : ""})` : ""}</span>`
+      : "",
     m30Pct !== null ? `<span class="pill">30 günlük pencere: %${pctFmt(m30Pct)}</span>` : "",
     agyClaudePct !== null ? `<span class="pill">Claude &amp; GPT özel kotası: %${pctFmt(agyClaudePct)}${agyClaudeReset ? ` (${esc(agyClaudeReset)}'de sıfırlanır)` : ""}</span>` : "",
     agyClaude5Pct !== null ? `<span class="pill">Claude &amp; GPT 5s: %${pctFmt(agyClaude5Pct)}${agyClaude5Reset ? ` (${esc(agyClaude5Reset)})` : ""}</span>` : "",
@@ -6359,30 +6444,49 @@ function limitPanel(d, perDev, gun = null) {
     claudeMu && gun === null && d.taban_t > 0 ? `<span class="pill">Taban: ${esc(dTime(d.taban_t))}</span>` : "",
   ].filter(Boolean).join("");
   const fableGosterForm = official !== null || totalF > 0 || fableFormAcik;
-  const altForm = ofisYonetebilir(sgl) && gun === null && d.start === d.current
-    ? `<div class="fable-cubuk">${claudeMu
+  const sglFormHtml = () => {
+    if (claudeMu) {
+      const claudeManuelBlok = !otoAna
         ? `<form class="fable-gir" method="POST" action="/api/yonetim/claude-yuzde" data-claude-form aria-label="Claude haftalık yüzde düzeltme">
             <label for="claude-pct">Haftalık %</label>
             <input id="claude-pct" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" required value="${guncelPct !== null ? guncelPct : ""}" placeholder="–">
             <button type="submit" aria-label="Claude haftalık yüzdesini kaydet">✓</button>
             ${L && L.elle ? `<button type="button" data-claude-sil>Sıfırla</button>` : ""}
             <span class="fable-durum" role="status" aria-live="polite"></span>
-          </form>
-          ${fableGosterForm ? `<form class="fable-gir" method="POST" action="/api/yonetim/fable-yuzde" data-fable-form aria-label="Fable haftalık yüzde girişi">
-            <label for="fable-pct" title="${L && L.ft ? `son giriş ${esc(ago(L.ft, d.now).t.replace("son veri ", ""))}` : "henüz girilmedi"}">Fable %</label>
+          </form>`
+        : (L && L.elle ? `<button type="button" class="btn btn-plain btn-sm" data-claude-sil>Elle düzeltmeyi kaldır</button>` : "");
+      const fableBlok = fableGosterForm
+        ? `<form class="fable-gir" method="POST" action="/api/yonetim/fable-yuzde" data-fable-form aria-label="Fable haftalık yüzde girişi">
+            <label for="fable-pct" title="${fableFt ? `son giriş ${esc(ago(fableFt, d.now).t.replace("son veri ", ""))}` : "henüz girilmedi"}">Fable %</label>
             <input id="fable-pct" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" required value="${official !== null ? official : ""}" placeholder="–">
             <button type="submit" aria-label="Fable yüzdesini kaydet">✓</button>
             ${official !== null ? `<button type="button" data-fable-sil title="Fable elle girişini kaldır" aria-label="Fable girişini kaldır">×</button>` : ""}
             <span class="fable-durum" role="status" aria-live="polite"></span>
-          </form>` : `<button type="button" class="link-btn" data-fable-ac>+ Fable % gir</button>`}`
-        : `<form class="fable-gir" method="POST" action="/api/yonetim/saglayici-yuzde" data-sgl-form data-sgl="${esc(sgl)}" aria-label="${esc(sb.ad)} haftalık yüzde düzeltme">
-            <label for="sgl-pct">${sgl === "gemini" ? "Gemini %" : "Haftalık %"}</label>
-            <input id="sgl-pct" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" ${sgl === "gemini" ? "" : "required "}value="${guncelPct !== null ? guncelPct : ""}" placeholder="–">
-            ${sgl === "gemini" ? `<label for="sgl-cpct" style="margin-inline-start:6px">Claude &amp; GPT %</label><input id="sgl-cpct" name="cpct" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="${agyClaudePct !== null ? agyClaudePct : ""}" placeholder="–">` : ""}
-            <button type="submit" aria-label="${esc(sb.ad)} yüzdesini kaydet">✓</button>
-            ${L && (L.elle || L.elle_3p) ? `<button type="button" data-sgl-sil="${esc(sgl)}">Sıfırla</button>` : ""}
-            <span class="fable-durum" role="status" aria-live="polite"></span>
-          </form>`}
+          </form>`
+        : `<button type="button" class="link-btn" data-fable-ac>+ Fable % gir</button>`;
+      return `${claudeManuelBlok}${fableBlok}`;
+    }
+    const tamKilit = sgl === "gemini" ? (otoAna && oto3p) : otoAna;
+    if (tamKilit) {
+      return `<span class="muted" style="font-size:12.5px">Limit verileri cihazlardan otomatik geliyor (elle değiştirme kapalı)</span>${L && (L.elle || L.elle_3p) ? `<button type="button" class="btn btn-plain btn-sm" data-sgl-sil="${esc(sgl)}">Elle düzeltmeyi kaldır</button>` : ""}`;
+    }
+    const anaAlan = !otoAna
+      ? `<label for="sgl-pct">${sgl === "gemini" ? "Gemini %" : "Haftalık %"}</label>
+         <input id="sgl-pct" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" ${sgl === "gemini" && !oto3p ? "" : "required "}value="${guncelPct !== null ? guncelPct : ""}" placeholder="–">`
+      : "";
+    const ucAlan = sgl === "gemini" && !oto3p
+      ? `<label for="sgl-cpct"${!otoAna ? ` style="margin-inline-start:6px"` : ""}>Claude &amp; GPT %</label>
+         <input id="sgl-cpct" name="cpct" type="number" inputmode="decimal" min="0" max="100" step="0.1" ${otoAna ? "required " : ""}value="${agyClaudePct !== null ? agyClaudePct : ""}" placeholder="–">`
+      : "";
+    return `<form class="fable-gir" method="POST" action="/api/yonetim/saglayici-yuzde" data-sgl-form data-sgl="${esc(sgl)}" aria-label="${esc(sb.ad)} haftalık yüzde düzeltme">
+      ${anaAlan}${ucAlan}
+      <button type="submit" aria-label="${esc(sb.ad)} yüzdesini kaydet">✓</button>
+      ${L && (L.elle || L.elle_3p) ? `<button type="button" data-sgl-sil="${esc(sgl)}">Sıfırla</button>` : ""}
+      <span class="fable-durum" role="status" aria-live="polite"></span>
+    </form>`;
+  };
+  const altForm = ofisYonetebilir(sgl) && gun === null && d.start === d.current
+    ? `<div class="fable-cubuk">${sglFormHtml()}
         ${OTURUM.admin ? `<a class="fable-ayar-bag" href="${urlKur("/pano/ayarlar/limit", { sgl })}" data-link>Gelişmiş müdahale →</a>` : ""}
       </div>`
     : "";
@@ -6399,7 +6503,10 @@ function limitPanel(d, perDev, gun = null) {
     ${rows ? `<ul class="llist" role="list">${rows}</ul>` : ""}
     ${pct === null && gun !== null && !canli ? `<p class="note">${esc(gunAdi)} sonuna kadar limit okuması yok.</p>` : ""}
     ${!herhangiCanliKotaVar && (gun === null || canli) ? `<p class="note">${bosNot}</p>` : ""}
-    ${fableYok && gun === null ? `<p class="note">Bu hafta Fable yüzdesi girilmedi. Claude'un üst menüsündeki "Haftalık · Fable" değerini aşağıya yaz.</p>` : ""}
+    ${claudeMu && gun === null && d.start === d.current && official !== null && fSonrasiUsd >= 1
+      ? `<p class="note" style="color:var(--warn,#b45309)">Son Fable girişinden (${esc(ago(fableFt, d.now).t.replace(/^son veri\s*/, ""))}, ${esc(hm(fableFt))}) sonra <b>${money(fSonrasiUsd)}</b> ek Fable harcandı. Önceki paylar sulandırılmadı; güncel Fable yüzdesini aşağıdan girdiğinde bu artış yalnızca sonradan kullananlara yazılır.</p>`
+      : ""}
+    ${fableYok && gun === null ? `<p class="note">Bu hafta <b>${money(totalF)}</b> Fable harcandı ancak henüz Fable yüzdesi girilmedi. Claude'un üst menüsündeki "Haftalık · Fable" değerini aşağıya yaz.</p>` : ""}
     ${altForm}
   </section>`;
 }
@@ -6577,7 +6684,7 @@ function wireGunler(d, perDev) {
       if (!Number.isFinite(pct) || pct < 0 || pct > 100) { durum.textContent = "0 ile 100 arasında bir sayı yaz."; return; }
       btn.disabled = true; durum.textContent = "Kaydediliyor…";
       try { await api("/api/yonetim/claude-yuzde", { method: "POST", body: JSON.stringify({ pct }) }); await pageWeek(true); }
-      catch (er) { durum.textContent = er.message === "giriş" ? "" : "Kaydedilemedi."; btn.disabled = false; }
+      catch (er) { durum.textContent = er.message === "giriş" ? "" : (er.message || "Kaydedilemedi."); btn.disabled = false; }
       return;
     }
     const ff = e.target.closest("[data-fable-form]");
@@ -6588,7 +6695,7 @@ function wireGunler(d, perDev) {
       if (!Number.isFinite(pct) || pct < 0 || pct > 100) { durum.textContent = "0 ile 100 arasında bir sayı yaz."; return; }
       btn.disabled = true; durum.textContent = "Kaydediliyor…";
       try { await api("/api/yonetim/fable-yuzde", { method: "POST", body: JSON.stringify({ pct }) }); await pageWeek(true); }
-      catch (er) { durum.textContent = er.message === "giriş" ? "" : "Kaydedilemedi."; btn.disabled = false; }
+      catch (er) { durum.textContent = er.message === "giriş" ? "" : (er.message || "Kaydedilemedi."); btn.disabled = false; }
       return;
     }
     const sf = e.target.closest("[data-sgl-form]");
@@ -6611,7 +6718,7 @@ function wireGunler(d, perDev) {
       }
       btn.disabled = true; durum.textContent = "Kaydediliyor…";
       try { await api("/api/yonetim/saglayici-yuzde", { method: "POST", body: JSON.stringify(govde) }); await pageWeek(true); }
-      catch (er) { durum.textContent = er.message === "giriş" ? "" : "Kaydedilemedi."; btn.disabled = false; }
+      catch (er) { durum.textContent = er.message === "giriş" ? "" : (er.message || "Kaydedilemedi."); btn.disabled = false; }
     }
   };
 }
@@ -8486,8 +8593,9 @@ async function pageSettings(bolum = "genel") {
     uygulaSistemAyar(ayar);
     const clLim = claudeD.limit || {};
     const clHam = clLim.ham || {};
+    const clOto = !!(clLim.oto_var);
     const fableKey = Object.keys(clHam).find((k) => FABLE_RE.test(k) && k.endsWith("used_percentage") && Number.isFinite(clHam[k]));
-    const fablePct = fableKey ? clHam[fableKey] : null;
+    const fablePct = fableKey ? clHam[fableKey] : (Array.isArray(clLim.fseri) && clLim.fseri.length ? clLim.fseri[clLim.fseri.length - 1].pct : null);
     const h5Aktif = clLim.h !== null && clLim.h !== undefined && clLim.hr > claudeD.now ? clLim.h : null;
     const kilitAktif = ayar.hesapKilitAktif || { claude: true, chatgpt: true, gemini: true };
     const sglVeri = { claude: claudeD, chatgpt: chatgptD, gemini: geminiD };
@@ -8499,8 +8607,11 @@ async function pageSettings(bolum = "genel") {
           <h2 id="h-claude-mudahale">Claude ve Fable Limit Yüzdesi Müdahalesi</h2>
           <span class="pill pill-accent">Etkin: ${clLim.pct !== null && clLim.pct !== undefined ? `%${pctFmt(clLim.pct)}` : "Okunmadı"}</span>
         </div>
-        <p class="card-sub">Claude masaüstü uygulamasından gelen otomatik haftalık/5 saatlik yüzdeyi düzeltebilir, okuma tabanını şu ana çekerek eski okumaları yok sayabilir veya Fable yüzdesini güncelleyebilirsin.</p>
-        <form id="f-claude-yuzde" method="POST" action="/api/yonetim/claude-yuzde" aria-labelledby="h-claude-mudahale">
+        <p class="card-sub">Otomatik limit verisi gelen sağlayıcılarda elle yüzde değiştirme kilitlidir. Fable ayrı haftalık yüzdesi yerel olarak okunamadığından aşağıdan elle güncellenebilir.</p>
+        ${clOto
+          ? `<div class="callout" style="margin:0 0 14px"><div><b>Otomatik limit verisi aktif — Claude elle yüzde değiştirme kapalı.</b> Haftalık ve 5 saatlik yüzdeler bağlı cihazlardan otomatik okunuyor.${clLim.elle ? " Önceki elle düzeltmeyi aşağıdan kaldırabilirsin." : ""}</div></div>
+             ${clLim.elle ? `<div class="durum-satir" style="margin:0 0 14px"><button type="button" class="btn btn-plain" id="btn-claude-sifirla">Elle düzeltmeyi kaldır</button><span class="kayit-durum" id="cl-durum" role="status" aria-live="polite"></span></div>` : ""}`
+          : `<form id="f-claude-yuzde" method="POST" action="/api/yonetim/claude-yuzde" aria-labelledby="h-claude-mudahale">
           <div class="ayar-grid">
             <div class="ayar-alan">
               <label for="cl-w">Claude haftalık limit (%)</label>
@@ -8529,7 +8640,7 @@ async function pageSettings(bolum = "genel") {
             <button type="button" class="btn btn-plain" id="btn-claude-sifirla">Elle düzeltmeyi kaldır</button>
             <span class="kayit-durum" id="cl-durum" role="status" aria-live="polite"></span>
           </div>
-        </form>
+        </form>`}
 
         <hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
         <div class="ayar-grid">
@@ -8544,6 +8655,7 @@ async function pageSettings(bolum = "genel") {
           </div>
           <form id="f-fable-ayar" method="POST" action="/api/yonetim/fable-yuzde" aria-labelledby="h-fable-baslik">
             <h3 id="h-fable-baslik" style="margin:0 0 6px;font-size:15px">Fable Haftalık Yüzde</h3>
+            <p class="ayar-ipucu" style="margin-bottom:8px">${clLim.ft ? `Son giriş: <b>${esc(dTime(clLim.ft))}</b> (${esc(ago(clLim.ft, claudeD.now).t.replace(/^son veri\s*/, ""))}). Girişten sonra yapılan Fable harcamaları önceki payları sulandırmaz.` : "Claude masaüstü uygulamasında görünen Fable yüzdesini buradan girebilirsin."}</p>
             <div class="satir-ici-form">
               <label class="visually-hidden" for="fb-ayar-pct">Fable haftalık yüzde</label>
               <input id="fb-ayar-pct" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" required value="${fablePct !== null ? fablePct : ""}" placeholder="Örn. 18">
@@ -8557,29 +8669,42 @@ async function pageSettings(bolum = "genel") {
 
       <section class="card" aria-labelledby="h-diger-limit">
         <h2 id="h-diger-limit">ChatGPT ve Gemini Haftalık Limit Yüzdeleri</h2>
-        <p class="card-sub">Yerel CLI oturumlarında abonelik yüzdesi bulunmadığında ya da düzeltmek istediğinde haftalık yüzdeyi buradan belirleyebilirsin.</p>
+        <p class="card-sub">Cihazlardan otomatik limit verisi gelmeyen sağlayıcılarda haftalık yüzdeyi elle belirleyebilirsin. Otomatik veri gelen havuzlarda elle değiştirme kilitlidir.</p>
         <div class="ayar-grid">
           ${["chatgpt", "gemini"].map((sId) => {
             const sb = saglayiciBilgi(sId);
             const sLim = sglVeri[sId]?.limit || {};
-            const cPct = sId === "gemini" && Number.isFinite(sLim.ham?.claude_models_used_percentage) ? sLim.ham.claude_models_used_percentage : null;
+            const cPct = sId === "gemini"
+              ? (Number.isFinite(sLim.cpct) ? sLim.cpct : (Number.isFinite(sLim.ham?.["agy_claude.used_percentage"]) ? sLim.ham["agy_claude.used_percentage"] : null))
+              : null;
+            const sOtoAna = !!(sLim.oto_var);
+            const sOto3p = sId === "gemini" ? !!(sLim.oto_3p_var) : true;
+            const sTamKilit = sOtoAna && sOto3p;
+            const baslik = `<h3 id="h-lim-${sId}" style="margin:0 0 10px;font-size:15px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px"><span>${esc(sb.ad)}</span><span style="display:inline-flex;gap:6px;flex-wrap:wrap"><span class="pill">${sLim.pct !== null && sLim.pct !== undefined ? `${sId === "gemini" ? "Gemini " : ""}%${pctFmt(sLim.pct)}` : "Okunmadı"}</span>${sId === "gemini" && cPct !== null ? `<span class="pill pill-accent">3P %${pctFmt(cPct)}</span>` : ""}</span></h3>`;
+            if (sTamKilit) {
+              return `<div class="ayar-kutu-grup" style="margin:0" aria-labelledby="h-lim-${sId}">
+                ${baslik}
+                <p class="ayar-ipucu" style="margin:0 0 ${sLim.elle || sLim.elle_3p ? "10px" : "0"}">Cihazlardan otomatik limit verisi geliyor — elle yüzde değiştirme kapalı.</p>
+                ${sLim.elle || sLim.elle_3p ? `<div class="durum-satir" style="margin-top:0"><button type="button" class="btn btn-plain btn-sm" data-sgl-ayar-sifirla="${sId}">Elle düzeltmeyi kaldır</button><span class="kayit-durum" data-sgl-ayar-durum="${sId}" role="status" aria-live="polite"></span></div>` : ""}
+              </div>`;
+            }
             return `<form class="ayar-kutu-grup" style="margin:0" method="POST" action="/api/yonetim/saglayici-yuzde" data-sgl-ayar-form="${sId}" aria-labelledby="h-lim-${sId}">
-              <h3 id="h-lim-${sId}" style="margin:0 0 10px;font-size:15px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px"><span>${esc(sb.ad)}</span><span style="display:inline-flex;gap:6px;flex-wrap:wrap"><span class="pill">${sLim.pct !== null && sLim.pct !== undefined ? `${sId === "gemini" ? "Gemini " : ""}%${pctFmt(sLim.pct)}` : "Okunmadı"}</span>${sId === "gemini" && cPct !== null ? `<span class="pill pill-accent">3P %${pctFmt(cPct)}</span>` : ""}</span></h3>
-              <div class="ayar-alan" style="margin-bottom:10px">
+              ${baslik}
+              ${!sOtoAna ? `<div class="ayar-alan" style="margin-bottom:10px">
                 <label for="sp-${sId}">${sId === "gemini" ? "Gemini modelleri haftalık (%)" : "Haftalık yüzde (%)"}</label>
-                <input id="sp-${sId}" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" ${sId === "gemini" ? "" : "required "}value="${sLim.pct !== null && sLim.pct !== undefined ? sLim.pct : ""}" placeholder="0 – 100">
-              </div>
-              ${sId === "gemini" ? `<div class="ayar-alan" style="margin-bottom:10px">
+                <input id="sp-${sId}" name="pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" ${sId === "gemini" && !sOto3p ? "" : "required "}value="${sLim.pct !== null && sLim.pct !== undefined ? sLim.pct : ""}" placeholder="0 – 100">
+              </div>` : `<p class="ayar-ipucu" style="margin:0 0 10px">Gemini modelleri otomatik geliyor (elle değiştirme kapalı).</p>`}
+              ${sId === "gemini" ? (!sOto3p ? `<div class="ayar-alan" style="margin-bottom:10px">
                 <label for="scp-gemini">Claude &amp; GPT özel kotası (%)</label>
-                <input id="scp-gemini" name="cpct" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="${cPct !== null ? cPct : ""}" placeholder="İsteğe bağlı (0 – 100)">
-              </div>` : ""}
+                <input id="scp-gemini" name="cpct" type="number" inputmode="decimal" min="0" max="100" step="0.1" ${sOtoAna ? "required " : ""}value="${cPct !== null ? cPct : ""}" placeholder="İsteğe bağlı (0 – 100)">
+              </div>` : `<p class="ayar-ipucu" style="margin:0 0 10px">Claude &amp; GPT özel kotası otomatik geliyor (elle değiştirme kapalı).</p>`) : ""}
               <label class="ak-etiket" for="se-${sId}" style="margin-bottom:12px">
                 <input type="checkbox" id="se-${sId}" name="eskiSil" class="ak-kutu" checked>
                 <span>Daha yüksek eski okumaları da temizle</span>
               </label>
               <div class="durum-satir" style="margin-top:0">
                 <button type="submit" class="btn btn-ink btn-sm">Kaydet</button>
-                <button type="button" class="btn btn-plain btn-sm" data-sgl-ayar-sifirla="${sId}">Sıfırla</button>
+                ${sLim.elle || sLim.elle_3p ? `<button type="button" class="btn btn-plain btn-sm" data-sgl-ayar-sifirla="${sId}">Sıfırla</button>` : ""}
                 <span class="kayit-durum" data-sgl-ayar-durum="${sId}" role="status" aria-live="polite"></span>
               </div>
             </form>`;
@@ -8737,7 +8862,8 @@ async function pageSettings(bolum = "genel") {
       </section>`, { authed: true });
     odaklaSekme();
 
-    $("#f-claude-yuzde").onsubmit = async (e) => {
+    const fClYuzde = $("#f-claude-yuzde");
+    if (fClYuzde) fClYuzde.onsubmit = async (e) => {
       e.preventDefault();
       const dr = $("#cl-durum"), btn = e.submitter || $("#f-claude-yuzde button[type=submit]");
       const wStr = $("#cl-w").value.trim(), hStr = $("#cl-h").value.trim(), hsStr = $("#cl-hsaat").value.trim();
@@ -8750,7 +8876,8 @@ async function pageSettings(bolum = "genel") {
       try { await api("/api/yonetim/claude-yuzde", { method: "POST", body: JSON.stringify(govde) }); pageSettings("limit"); }
       catch (er) { durumYaz(dr, er.message, true); btn.disabled = false; }
     };
-    $("#btn-claude-sifirla").onclick = async (e) => {
+    const btnClSifirla = $("#btn-claude-sifirla");
+    if (btnClSifirla) btnClSifirla.onclick = async (e) => {
       if (!(await onayIste({ baslik: "Claude elle düzeltmesi kaldırılsın mı?", aciklama: "Elle girilen haftalık ve 5 saatlik yüzde silinir; cihazlardan gelen okumalar esas alınır.", onayMetin: "Düzeltmeyi kaldır" }))) return;
       e.target.disabled = true;
       try { await api("/api/yonetim/claude-yuzde", { method: "POST", body: JSON.stringify({ pct: null, h_pct: null }) }); pageSettings("limit"); }
@@ -8792,7 +8919,7 @@ async function pageSettings(bolum = "genel") {
         const pctHam = String(f.pct ? f.pct.value : "").trim().replace(",", ".");
         const cpctHam = String(f.cpct ? f.cpct.value : "").trim().replace(",", ".");
         if (pctHam === "" && cpctHam === "") { durumYaz(dr, "En az bir yüzde alanı doldurulmalı.", true); return; }
-        const govde = { saglayici: sId, eskiSil: f.eskiSil.checked };
+        const govde = { saglayici: sId, eskiSil: !!(f.eskiSil && f.eskiSil.checked) };
         if (pctHam !== "") govde.pct = Number(pctHam);
         if (cpctHam !== "") govde.cpct = Number(cpctHam);
         btn.disabled = true; durumYaz(dr, "Kaydediliyor…");

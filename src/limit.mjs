@@ -329,3 +329,89 @@ export function kotaPaylastir({ seri = [], pct, setAt = 0, elle = false, bas = 0
   }
   return { pct, byDevice, kayitsizPct: 0 };
 }
+
+// Fable yüzdesi okumalarından (ham JSON satırları) temiz, monoton seriyi üretir.
+// Düzeltme amaçlı daha düşük bir değer girildiyse önceki yüksek yazım hataları geriye dönük budanır;
+// aynı değerin tekrar girilmesi zaman damgasını (ft) ileri kaydırmaz.
+export function fableSerisiOlustur(rows, taban = 0) {
+  const adaylar = [];
+  for (const r of rows || []) {
+    if (!r || !Number.isFinite(r.t) || r.t < (taban || 0)) continue;
+    let f = null;
+    if (r.ham && typeof r.ham === "object") f = r.ham;
+    else if (typeof r.ham === "string") {
+      try { f = JSON.parse(r.ham); } catch { continue; }
+    }
+    if (!f || typeof f !== "object") continue;
+    const k = Object.keys(f).find((x) => /fable/i.test(x) && x.endsWith("used_percentage") && Number.isFinite(f[x]));
+    if (!k) continue;
+    const pct = Number(f[k]);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) continue;
+    adaylar.push({ t: r.t, pct });
+  }
+  adaylar.sort((a, b) => a.t - b.t);
+  const seri = [];
+  for (const a of adaylar) {
+    while (seri.length && seri[seri.length - 1].pct > a.pct + 1e-9) {
+      seri.pop();
+    }
+    if (!seri.length || a.pct > seri[seri.length - 1].pct + 1e-9) {
+      seri.push({ t: a.t, pct: a.pct });
+    }
+  }
+  return seri;
+}
+
+// Fable payını yalnızca son elle giriş anına (ft) kadar kilitler; girişten sonra yapılan Fable harcamaları
+// önceki kullanıcıların Fable yüzdesini sulandırmaz, ayrı olarak sonrasiByDevice / sonrasiUsd içinde raporlanır.
+export function fableKotaPaylastir({ fseri = [], bas = 0, son = 0, dilimler = [] } = {}) {
+  const aktifSeri = (fseri || [])
+    .filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.pct) && (son <= 0 || p.t <= son))
+    .sort((a, b) => a.t - b.t);
+
+  const aralikTopla = (a, b) => {
+    const byDevice = {};
+    let toplam = 0;
+    if (b <= a) return { byDevice, toplam };
+    for (const s of dilimler || []) {
+      const ov = Math.max(0, Math.min(s.t + s.sure, b) - Math.max(s.t, a));
+      if (ov <= 0) continue;
+      const u = s.usd * (ov / s.sure);
+      if (u <= 0) continue;
+      byDevice[s.device_id] = (byDevice[s.device_id] || 0) + u;
+      toplam += u;
+    }
+    return { byDevice, toplam };
+  };
+
+  if (!aktifSeri.length) {
+    const ust = son > bas ? son : bas;
+    const bekleyen = aralikTopla(bas, ust);
+    return {
+      pct: null,
+      ft: null,
+      byDevice: {},
+      sonrasiByDevice: bekleyen.byDevice,
+      sonrasiUsd: bekleyen.toplam,
+    };
+  }
+
+  const sonNokta = aktifSeri[aktifSeri.length - 1];
+  const pay = kotaPaylastir({
+    seri: aktifSeri,
+    pct: sonNokta.pct,
+    setAt: sonNokta.t,
+    elle: false,
+    bas,
+    son: sonNokta.t,
+    dilimler,
+  });
+  const sonrasi = son > sonNokta.t ? aralikTopla(sonNokta.t, son) : { byDevice: {}, toplam: 0 };
+  return {
+    pct: sonNokta.pct,
+    ft: sonNokta.t,
+    byDevice: pay ? pay.byDevice : {},
+    sonrasiByDevice: sonrasi.byDevice,
+    sonrasiUsd: sonrasi.toplam,
+  };
+}

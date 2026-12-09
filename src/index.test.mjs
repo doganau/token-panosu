@@ -33,7 +33,7 @@ const MANIFEST = manifestMod.default;
 const workerMod = await import("./index.js");
 const worker = workerMod.default;
 const { paketNormalize, pakettenSaglayicilar, cihazEtkinPaket, hedeftenPaketCikar } = workerMod;
-const { dilimBirlestir, kotaPaylastir, etkinHafta, CLAUDE_FABLE_KOTA_CARPANI } = await import("./limit.mjs");
+const { dilimBirlestir, kotaPaylastir, etkinHafta, fableSerisiOlustur, fableKotaPaylastir, CLAUDE_FABLE_KOTA_CARPANI } = await import("./limit.mjs");
 
 const enc = new TextEncoder();
 const hexToBytes = (h) => {
@@ -3515,4 +3515,341 @@ test("v51 D1 kalkanı: usage_5m indeks taraması (SCAN yok), haric doğrudan fil
     if (eskiCachesDesc) Object.defineProperty(globalThis, "caches", eskiCachesDesc);
     else delete globalThis.caches;
   }
+});
+
+test("Fable geç elle giriş koruması: giriş sonrası harcama önceki payı sulandırmaz, yazım hatası budanır, tekrar giriş ft'yi kaydırmaz", async () => {
+  // 1) Saf birim testi: fableSerisiOlustur monoton budama + yinelenen yüzde zaman damgası koruması
+  const t0 = 1796702400;
+  const temizSeri = fableSerisiOlustur([
+    { t: t0 + 3600, ham: JSON.stringify({ "model_fable.used_percentage": 5 }) },
+    { t: t0 + 7200, ham: JSON.stringify({ "model_fable.used_percentage": 19 }) },
+    { t: t0 + 10800, ham: JSON.stringify({ "model_fable.used_percentage": 83 }) }, // yazım hatası
+    { t: t0 + 10810, ham: JSON.stringify({ "model_fable.used_percentage": 33 }) }, // düzeltme
+    { t: t0 + 14400, ham: JSON.stringify({ "model_fable.used_percentage": 33 }) }, // aynı değer tekrar
+    { t: t0 + 18000, ham: JSON.stringify({ "model_fable.used_percentage": 46 }) },
+  ]);
+  assert.deepEqual(temizSeri, [
+    { t: t0 + 3600, pct: 5 },
+    { t: t0 + 7200, pct: 19 },
+    { t: t0 + 10810, pct: 33 },
+    { t: t0 + 18000, pct: 46 },
+  ]);
+
+  // 2) Saf birim testi: fableKotaPaylastir giriş sonrası harcamayı önceki paya bulaştırmaz
+  const dilimler = [
+    { device_id: "hakan", t: t0 + 600, sure: 300, usd: 80 },
+    { device_id: "tugba", t: t0 + 900, sure: 300, usd: 20 },
+    // Girişten (t0 + 3600) SONRA Deniz $50 harcar, yönetici henüz Fable % girmemiştir:
+    { device_id: "deniz", t: t0 + 7200, sure: 300, usd: 50 },
+  ];
+  const f1 = fableKotaPaylastir({
+    fseri: [{ t: t0 + 3600, pct: 33 }],
+    bas: t0,
+    son: t0 + 10800,
+    dilimler,
+  });
+  assert.equal(f1.pct, 33);
+  assert.equal(f1.ft, t0 + 3600);
+  assert.ok(Math.abs((f1.byDevice.hakan || 0) - 26.4) < 0.05, `Hakan payı sulanmamalı (26.4), gelen: ${f1.byDevice.hakan}`);
+  assert.ok(Math.abs((f1.byDevice.tugba || 0) - 6.6) < 0.05, `Tuğba payı sulanmamalı (6.6), gelen: ${f1.byDevice.tugba}`);
+  assert.equal(f1.byDevice.deniz || 0, 0, "Giriş sonrası harcayan Deniz eski %33'ten pay çalmamalı");
+  assert.equal(f1.sonrasiUsd, 50);
+  assert.equal(f1.sonrasiByDevice.deniz, 50);
+
+  // Yönetici 4 saat geç olarak %48 girdiğinde (+%15 artış) yalnızca giriş sonrası harcayan Deniz'e yazılır
+  const f2 = fableKotaPaylastir({
+    fseri: [
+      { t: t0 + 3600, pct: 33 },
+      { t: t0 + 14400, pct: 48 },
+    ],
+    bas: t0,
+    son: t0 + 14400,
+    dilimler,
+  });
+  assert.ok(Math.abs((f2.byDevice.hakan || 0) - 26.4) < 0.05);
+  assert.ok(Math.abs((f2.byDevice.tugba || 0) - 6.6) < 0.05);
+  assert.ok(Math.abs((f2.byDevice.deniz || 0) - 15.0) < 0.05, `Geç girilen +%15 yalnızca Deniz'e gitmeli, gelen: ${f2.byDevice.deniz}`);
+  assert.equal(f2.sonrasiUsd, 0);
+
+  // 3) Uçtan uca Worker testi: asim.f sulanmaması + /api/yonetim/fable-yuzde yazım hatası / tekrar giriş koruması
+  const env = yeniOrtam();
+  const cerez = await kurVeGirisYap(env);
+  const now = Math.floor(Date.now() / 1000);
+  const saatEski = Math.floor((now - 7200) / 3600) * 3600;
+  const dilimEski = Math.floor((now - 5400) / 300) * 300;
+  const saatYeni = Math.floor(now / 3600) * 3600;
+  const dilimYeni = Math.floor((now - 300) / 300) * 300;
+  const devHakan = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+  const devDeniz = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+  const secHakan = "11".repeat(32);
+  env.DB.sqlite
+    .prepare("INSERT INTO devices (id, label, secret, created_at, client_ver, izinli_saglayici) VALUES (?,?,?,?,?,?), (?,?,?,?,?,?)")
+    .run(devHakan, "hakan", secHakan, now - 9000, 51, "c", devDeniz, "deniz", "22".repeat(32), now - 9000, 51, "c");
+
+  // Hakan girişten önce Fable kullanır, Fable %55 (hak %50 -> aşım!) girilir; ardından Deniz çok daha fazla Fable harcar!
+  const ft = now - 3600;
+  env.DB.sqlite
+    .prepare("INSERT INTO usage_h (device_id, hour, model, sid, input, output, cw5m, cw1h, cr, messages, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?), (?,?,?,?,?,?,?,?,?,?,?)")
+    .run(
+      devHakan, saatEski, "claude-fable-5-2", "1111111111111111", 500000, 100000, 0, 0, 0, 5, ft - 60,
+      devDeniz, saatYeni, "claude-fable-5-2", "2222222222222222", 2000000, 500000, 0, 0, 0, 10, now - 10
+    );
+  env.DB.sqlite
+    .prepare("INSERT INTO usage_5m (device_id, bucket, model, sid, input, output, cw5m, cw1h, cr, messages) VALUES (?,?,?,?,?,?,?,?,?,?), (?,?,?,?,?,?,?,?,?,?)")
+    .run(
+      devHakan, dilimEski, "claude-fable-5-2", "1111111111111111", 500000, 100000, 0, 0, 0, 5,
+      devDeniz, dilimYeni, "claude-fable-5-2", "2222222222222222", 2000000, 500000, 0, 0, 0, 10
+    );
+  env.DB.sqlite
+    .prepare("INSERT INTO limit_gecmis (device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES ('fable', ?, NULL, NULL, NULL, NULL, ?)")
+    .run(ft, JSON.stringify({ "model_fable.used_percentage": 55 }));
+
+  // Hakan'ın /api/gonder cevabındaki asim.f, Deniz'in ft sonrası harcamasıyla sulanıp kaybolmamalı!
+  const eskiIkili = MANIFEST.ikili;
+  const shaV51 = "a".repeat(64);
+  MANIFEST.ikili = { surum: 51, dosyalar: { "darwin-arm64-c": { sha256: shaV51 } } };
+  try {
+    const gRes = await worker.fetch(
+      await gonderIstegiOlustur({
+        device: devHakan,
+        secret: secHakan,
+        ts: now,
+        clientVer: 51,
+        target: "darwin-arm64-c",
+        exeSha: shaV51,
+        bodyObj: { v: 2, s: 51, o: "Darwin", rows: [] },
+      }),
+      env,
+      bosCtx
+    );
+    assert.equal(gRes.status, 200);
+    const gJson = await gRes.json();
+    assert.ok(gJson.asim && Array.isArray(gJson.asim.f), "Hakan'ın Fable aşım uyarısı ft sonrası harcamayla kaybolmamalı");
+    assert.equal(gJson.asim.f[0], 55, `Hakan'ın Fable yüzdesi 55 kalmalı, gelen: ${gJson.asim.f[0]}`);
+    assert.equal(gJson.asim.f[1], 50);
+
+    // Aynı Fable %55'i tekrar kaydetmek ft'yi kaydırmamalı
+    const tekrarRes = await worker.fetch(
+      new Request(`${TEST_ORIGIN}/api/yonetim/fable-yuzde`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+        body: JSON.stringify({ pct: 55 }),
+      }),
+      env,
+      bosCtx
+    );
+    assert.equal(tekrarRes.status, 200);
+    assert.equal((await tekrarRes.json()).degismedi, true);
+    const hTekrar = await (
+      await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx)
+    ).json();
+    assert.equal(hTekrar.limit.ft, ft, "Aynı değer tekrar girildiğinde ft ileri kaymamalı");
+
+    // Yazım hatası (95) -> düzeltme (60): 95 silinmeli, 55 korunmalı, seri [55, 60] olmalı
+    const hataRes = await worker.fetch(
+      new Request(`${TEST_ORIGIN}/api/yonetim/fable-yuzde`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+        body: JSON.stringify({ pct: 95 }),
+      }),
+      env,
+      bosCtx
+    );
+    assert.equal(hataRes.status, 200);
+    const duzeltRes = await worker.fetch(
+      new Request(`${TEST_ORIGIN}/api/yonetim/fable-yuzde`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+        body: JSON.stringify({ pct: 60 }),
+      }),
+      env,
+      bosCtx
+    );
+    assert.equal(duzeltRes.status, 200);
+    const hDuzelt = await (
+      await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx)
+    ).json();
+    assert.deepEqual(
+      hDuzelt.limit.fseri.map((x) => x.pct),
+      [55, 60],
+      "95 yazım hatası silinip 55 -> 60 monoton serisi korunmalı"
+    );
+  } finally {
+    MANIFEST.ikili = eskiIkili;
+  }
+});
+
+test("otomatik limit verisi gelen sağlayıcılarda elle yüzde değiştirme kilidi (Fable hariç, sıfırlama açık)", async () => {
+  const env = yeniOrtam();
+  const cerez = await kurVeGirisYap(env);
+  const now = Math.floor(Date.now() / 1000);
+  const devOrtak = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+  const devAyri = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4";
+
+  env.DB.sqlite
+    .prepare("INSERT INTO devices (id, label, secret, created_at, client_ver, izinli_saglayici, srv_flags) VALUES (?,?,?,?,?,?,?), (?,?,?,?,?,?,?)")
+    .run(
+      devOrtak, "hakan", "11".repeat(32), now - 5000, 51, "cgm", "[]",
+      devAyri, "deniz-ayri", "22".repeat(32), now - 5000, 51, "cgm", JSON.stringify([{ k: "farkli_hesap_claude", s: "b", t: "Ayrı Claude hesabı" }])
+    );
+
+  // 1) Yalnızca ayrı-hesap cihazından Claude okuması varsa ortak hesap kilitlenmemeli
+  env.DB.sqlite
+    .prepare("INSERT INTO limit_gecmis (device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?,?,?,?,?,?,?)")
+    .run(devAyri, now - 120, 12, now + 3 * 86400, 5, now + 3600, JSON.stringify({ kaynak_app: 1, "seven_day.used_percentage": 12 }));
+
+  const clAcikRes = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/claude-yuzde`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ pct: 18 }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(clAcikRes.status, 200, "Ayrı hesap okuması ortak Claude manuel girişini kilitlememeli");
+
+  // 2) Ortak cihazdan otomatik Claude okuması gelince elle değiştirme 409 ile engellenmeli; sıfırlama (null) ve Fable açık kalmalı!
+  env.DB.sqlite
+    .prepare("INSERT INTO limit_gecmis (device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?,?,?,?,?,?,?)")
+    .run(devOrtak, now - 60, 22, now + 3 * 86400, 14, now + 3600, JSON.stringify({ kaynak_app: 1, "seven_day.used_percentage": 22 }));
+
+  const clHafta = await (
+    await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx)
+  ).json();
+  assert.equal(clHafta.limit.oto_var, true);
+
+  const clKilitW = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/claude-yuzde`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ pct: 50 }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(clKilitW.status, 409, "Otomatik Claude verisi varken elle haftalık yüzde 409 dönmeli");
+
+  const clKilitH = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/claude-yuzde`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ h_pct: 40 }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(clKilitH.status, 409, "Otomatik Claude verisi varken elle 5 saatlik yüzde 409 dönmeli");
+
+  const clSifirla = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/claude-yuzde`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ pct: null, h_pct: null }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(clSifirla.status, 200, "Eski elle düzeltmeyi kaldırmak (null) her zaman açık kalmalı");
+
+  const fableAcik = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/fable-yuzde`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ pct: 33 }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(fableAcik.status, 200, "Fable elle girişi otomatik Claude verisi olsa da açık kalmalı");
+
+  // 3) Gemini ana + 3P otomatik okumaları varken ikisi de 409 ile kilitlenmeli; ChatGPT okuması yokken açık, gelince kilitli!
+  env.DB.sqlite
+    .prepare("INSERT INTO saglayici_limit_gecmis (saglayici, device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?,?,?,?,?,?,?,?)")
+    .run(
+      "gemini",
+      devOrtak,
+      now - 60,
+      58,
+      now + 3 * 86400,
+      null,
+      null,
+      JSON.stringify({
+        "agy_gemini.used_percentage": 58,
+        "agy_gemini.resets_at": now + 3 * 86400,
+        "agy_claude.used_percentage": 92,
+        "agy_claude.resets_at": now + 2 * 86400,
+      })
+    );
+
+  const gemHafta = await (
+    await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=gemini`, { headers: { cookie: cerez } }), env, bosCtx)
+  ).json();
+  assert.equal(gemHafta.limit.oto_var, true);
+  assert.equal(gemHafta.limit.oto_3p_var, true);
+
+  const gemKilitAna = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/saglayici-yuzde`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ saglayici: "gemini", pct: 40 }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(gemKilitAna.status, 409);
+
+  const gemKilit3p = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/saglayici-yuzde`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ saglayici: "gemini", cpct: 70 }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(gemKilit3p.status, 409);
+
+  const gemSifirla = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/saglayici-yuzde`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ saglayici: "gemini", pct: null, cpct: null }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(gemSifirla.status, 200);
+
+  // ChatGPT: otomatik veri yokken açık -> otomatik veri gelince 409 kilitli
+  const gptAcik = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/saglayici-yuzde`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ saglayici: "chatgpt", pct: 25 }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(gptAcik.status, 200);
+
+  env.DB.sqlite
+    .prepare("INSERT INTO saglayici_limit_gecmis (saglayici, device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?,?,?,?,?,?,?,?)")
+    .run("chatgpt", devOrtak, now - 30, 31, now + 4 * 86400, null, null, JSON.stringify({ "seven_day.used_percentage": 31 }));
+
+  const gptHafta = await (
+    await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=chatgpt`, { headers: { cookie: cerez } }), env, bosCtx)
+  ).json();
+  assert.equal(gptHafta.limit.oto_var, true);
+
+  const gptKilit = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/saglayici-yuzde`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ saglayici: "chatgpt", pct: 45 }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(gptKilit.status, 409);
 });
