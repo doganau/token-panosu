@@ -147,7 +147,7 @@ func TestDigerUzunBaglamEsikleri(t *testing.T) {
 		t.Fatalf("gpt-5.4-mini için uzun bağlam eşiği olmamalı")
 	}
 
-	simdi := time.Now().UTC().Truncate(time.Second)
+	simdi := time.Now().UTC().Truncate(time.Hour).Add(-15 * time.Minute)
 	agyYol := filepath.Join(ev, ".gemini", "antigravity-ide", "brain", "konusma-1", ".system_generated", "logs")
 	_ = os.MkdirAll(agyYol, 0o755)
 	dokum := `{"step_index":0,"type":"USER_INPUT","created_at":"` + simdi.Add(-15*time.Minute).Format(time.RFC3339) + `","content":"The user changed setting ` + "`Model Selection`" + ` from None to Gemini 3.1 Pro (High). ok"}` + "\n" +
@@ -242,7 +242,7 @@ func TestGeminiVeChatGPTSupheliTespiti(t *testing.T) {
 	t.Setenv("GOOGLE_GEMINI_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
 
-	simdi := time.Now().UTC().Truncate(time.Second)
+	simdi := time.Now().UTC().Truncate(time.Hour).Add(-15 * time.Minute)
 	brainKok := filepath.Join(ev, ".gemini", "antigravity", "brain")
 	_ = os.MkdirAll(filepath.Join(brainKok, "bos-konusma"), 0o755)
 
@@ -383,7 +383,7 @@ func TestCodexArsivReasoningVeGeminiJSONL(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("GOOGLE_API_KEY", "")
 
-	simdi := time.Now().UTC().Truncate(time.Second)
+	simdi := time.Now().UTC().Truncate(time.Hour).Add(-15 * time.Minute)
 	t1 := simdi.Add(-15 * time.Minute).Format(time.RFC3339)
 	t2 := simdi.Add(-10 * time.Minute).Format(time.RFC3339)
 
@@ -792,5 +792,80 @@ func TestV46ClaudeAppOncelikWslCoworkVeOnarim(t *testing.T) {
 	bTek, _ := os.ReadFile(bildirimTestYolu())
 	if strings.Count(strings.TrimSpace(string(bTek)), "\n")+1 != 1 {
 		t.Fatalf("tek modda yalnızca 1 bildirim bekleniyordu: %q", string(bTek))
+	}
+}
+
+func TestV51WindowsLimitKomutKancaVeISO(t *testing.T) {
+	// 1. Windows yol biçimlendirme: boşluksuz yollar PowerShell + Git Bash ortak çalışsın diye tırnaksız ileri eğik çizgi olmalı
+	if got := windowsKomutYolu(`C:\Users\hakan\.token-panosu\token-panosu.exe`); got != "C:/Users/hakan/.token-panosu/token-panosu.exe" {
+		t.Fatalf("boşluksuz Windows yolu tırnaksız olmalıydı: %q", got)
+	}
+	if got := windowsKomutYolu(`C:\Users\Hakan Bey\.token-panosu\token-panosu.exe`); got != `"C:/Users/Hakan Bey/.token-panosu/token-panosu.exe"` {
+		t.Fatalf("boşluklu Windows yolu kısa ad yokken tırnaklı olmalıydı: %q", got)
+	}
+	// 2. WSL /mnt/<surucu>/... yol dönüşümü
+	if got := windowsWslYolunaCevir(`C:\Users\hakan\.token-panosu\token-panosu.exe`); got != "/mnt/c/Users/hakan/.token-panosu/token-panosu.exe" {
+		t.Fatalf("WSL yolu beklenenden farklı: %q", got)
+	}
+	if got := windowsWslYolunaCevir(`/usr/local/bin/token-panosu`); got != "" {
+		t.Fatalf("Unix yolu WSL sürücü yoluna çevrilmemeliydi: %q", got)
+	}
+
+	// 3. ISO-8601 resets_at + dinamik seven_day_fable penceresi ayrıştırma
+	simdi := time.Now().Unix()
+	resetZaman := time.Unix(simdi+4*86400, 0).UTC().Format(time.RFC3339)
+	girdi := []byte(fmt.Sprintf(`{"rate_limits":{"seven_day":{"used_percentage":"42.5","resets_at":%q},"seven_day_fable":{"used_percentage":18,"resets_at":%q}}}`, resetZaman, resetZaman))
+	ham := limitCikar(girdi)
+	if len(ham) == 0 {
+		t.Fatalf("limitCikar ISO-8601 + string yüzdeyi çıkaramadı")
+	}
+	temiz := limitDurumTemizle(ham, simdi)
+	if string(temiz["seven_day.used_percentage"]) != "42.5" || string(temiz["seven_day_fable.used_percentage"]) != "18" {
+		t.Fatalf("limitDurumTemizle ISO/fable alanlarını koruyamadı: %+v", temiz)
+	}
+	if limitResetSnOku(temiz, "seven_day.resets_at") != simdi+4*86400 {
+		t.Fatalf("ISO-8601 resets_at doğru unix saniyesine çevrilmedi: %+v", temiz)
+	}
+
+	// 4. Stop kancası (kanca-limit) + UserPromptSubmit (uyari) kurulumu ve temiz kaldırması + stdin'den limit kaydı
+	kok := t.TempDir()
+	eskiDizin, eskiTest := dizin, testModu
+	dizin, testModu = filepath.Join(kok, ".token-panosu"), true
+	defer func() { dizin, testModu = eskiDizin, eskiTest }()
+
+	claudeDir := filepath.Join(kok, ".claude")
+	_ = os.MkdirAll(claudeDir, 0o700)
+	mevcut := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo kullanici-stop"}]}]}}`
+	_ = os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(mevcut), 0o600)
+
+	if err := uyariKurDizin(claudeDir); err != nil {
+		t.Fatalf("uyariKurDizin başarısız: %v", err)
+	}
+	b, _ := os.ReadFile(filepath.Join(claudeDir, "settings.json"))
+	s := string(b)
+	if !strings.Contains(s, " "+uyariAnahtar) || !strings.Contains(s, " "+kancaLimitAnahtar) || !strings.Contains(s, "echo kullanici-stop") {
+		t.Fatalf("hem uyari hem kanca-limit kurulmalı ve mevcut kullanıcı Stop kancası korunmalıydı: %s", s)
+	}
+
+	// Kanca girdisinden limit_durum.json kaydı
+	limitDurumGirdidenKaydet(girdi, simdi)
+	okunan, ok := limitDurumOku(simdi)
+	if !ok || string(okunan.R["seven_day.used_percentage"]) != "42.5" || string(okunan.R["seven_day_fable.used_percentage"]) != "18" {
+		t.Fatalf("kanca girdisi limit_durum.json olarak okunamadı: ok=%v lim=%+v", ok, okunan)
+	}
+
+	// Kaldırma: bizim iki kancamızı silip kullanıcının kendi Stop kancasını bırakmalı
+	hamAyar := ayarHam()
+	kb, _ := json.Marshal([]string{claudeDir})
+	hamAyar["uyari_kuruldu"] = kb
+	_ = ayarHamYaz(hamAyar)
+	uyariKaldir()
+	bSon, _ := os.ReadFile(filepath.Join(claudeDir, "settings.json"))
+	sSon := string(bSon)
+	if strings.Contains(sSon, kancaLimitAnahtar) || strings.Contains(sSon, uyariAnahtar) {
+		t.Fatalf("uyariKaldir her iki kancayı da temizlemeliydi: %s", sSon)
+	}
+	if !strings.Contains(sSon, "echo kullanici-stop") {
+		t.Fatalf("uyariKaldir kullanıcının kendi Stop kancasını silmemeliydi: %s", sSon)
 	}
 }

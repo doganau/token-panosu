@@ -16,15 +16,17 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	durumAnahtar    = "durum-satiri"
-	limitYenileSn   = 60
-	testClaudeDizin = "TOKEN_PANOSU_CLAUDE_DIZIN" // yalnızca test: ek Claude yapılandırma klasörü
+	durumAnahtar      = "durum-satiri"
+	kancaLimitAnahtar = "kanca-limit"
+	limitYenileSn     = 60
+	testClaudeDizin   = "TOKEN_PANOSU_CLAUDE_DIZIN" // yalnızca test: ek Claude yapılandırma klasörü
 )
 
 func limitYolu() string      { return filepath.Join(dizin, "limit.json") }
@@ -100,7 +102,21 @@ func limitDurumTemizle(ham map[string]json.Number, simdi int64) map[string]json.
 			}
 		}
 	}
-	for _, pencere := range []string{"seven_day", "five_hour", "seven_day_opus", "seven_day_sonnet", "seven_day_oauth_apps"} {
+	pencereler := []string{"seven_day", "five_hour", "seven_day_opus", "seven_day_sonnet", "seven_day_oauth_apps", "seven_day_cowork", "seven_day_omelette", "seven_day_fable"}
+	gorulenP := map[string]bool{}
+	for _, p := range pencereler {
+		gorulenP[p] = true
+	}
+	for k := range ham {
+		if strings.HasSuffix(k, ".used_percentage") {
+			p := strings.TrimSuffix(k, ".used_percentage")
+			if p != "" && p != "extra_usage" && !gorulenP[p] {
+				gorulenP[p] = true
+				pencereler = append(pencereler, p)
+			}
+		}
+	}
+	for _, pencere := range pencereler {
 		resK := pencere + ".resets_at"
 		pctK := pencere + ".used_percentage"
 		resSn := limitResetSnOku(ham, resK)
@@ -139,6 +155,10 @@ func durumTranskriptTazeMi(girdi []byte, simdi int64) bool {
 	}
 	tp := strings.TrimSpace(o.TranscriptPath)
 	if tp == "" {
+		return true
+	}
+	// WSL içindeki Claude Code Windows .exe'yi /mnt/c/... üzerinden çağırdığında Linux yolu (/home/...) gönderir
+	if runtime.GOOS == "windows" && strings.HasPrefix(tp, "/") {
 		return true
 	}
 	if !yerelYolMu(tp) {
@@ -204,6 +224,28 @@ func cagiranClaudeDizini() string {
 	return dizinAnahtari(filepath.Join(evDizini(), ".claude"))
 }
 
+func limitDurumGirdidenKaydet(girdi []byte, simdi int64) {
+	if len(girdi) == 0 {
+		return
+	}
+	if ham := limitCikar(girdi); len(ham) > 0 {
+		if temiz := limitDurumTemizle(ham, simdi); len(temiz) > 0 {
+			limitDurumYazGirdi(simdi, claudeAktifOrgUUIDOku(), temiz, durumTranskriptTazeMi(girdi, simdi))
+		}
+	}
+}
+
+// Gizli kanca komutu (hooks.Stop): VS Code / Desktop Code / Windows ortamlarında statusLine çalışmasa bile
+// stdin'deki rate_limits verisini kaydedip sessizce 0 ile çıkar.
+func kancaLimitKomutu() {
+	defer func() { _ = recover() }()
+	girdi, ok := stdinOku()
+	if !ok {
+		return
+	}
+	limitDurumGirdidenKaydet(girdi, time.Now().Unix())
+}
+
 // Gizli komut: her zaman 0 ile çıkar, hata yazmaz
 func durumSatiri() {
 	defer func() { _ = recover() }()
@@ -211,12 +253,7 @@ func durumSatiri() {
 	if !ok {
 		return
 	}
-	simdi := time.Now().Unix()
-	if ham := limitCikar(girdi); len(ham) > 0 {
-		if temiz := limitDurumTemizle(ham, simdi); len(temiz) > 0 {
-			limitDurumYazGirdi(simdi, claudeAktifOrgUUIDOku(), temiz, durumTranskriptTazeMi(girdi, simdi))
-		}
-	}
+	limitDurumGirdidenKaydet(girdi, time.Now().Unix())
 	onceki := oncekiKomut(cagiranClaudeDizini())
 	if onceki == "" {
 		return
@@ -380,6 +417,79 @@ func kuruldaIsaretle(ham map[string]json.RawMessage, d string) error {
 	return ayarHamYaz(ham)
 }
 
+// Windows'taki WSL Claude yapılandırma klasörleri (\\wsl.localhost\<dağıtım>\home\<kullanıcı>\.claude)
+func claudeWslDizinleri() []string {
+	var liste []string
+	gorulen := map[string]bool{}
+	for _, we := range wslEvDizinleri() {
+		for _, aday := range []string{filepath.Join(we, ".claude"), filepath.Join(we, ".config", "claude")} {
+			if !klasorMu(aday) {
+				continue
+			}
+			k := dizinAnahtari(aday)
+			if !gorulen[k] {
+				gorulen[k] = true
+				liste = append(liste, k)
+			}
+		}
+	}
+	return liste
+}
+
+func wslKomutHedefi(altKomut string) (string, bool) {
+	exe, err := filepath.Abs(ikiliYolu())
+	if err != nil {
+		return "", false
+	}
+	wslExe := windowsWslYolunaCevir(exe)
+	if wslExe == "" {
+		return "", false
+	}
+	return unixKomutTirnakla(wslExe) + " " + altKomut, true
+}
+
+// WSL içindeki settings.json'a yalnızca mevcut yabancı statusLine yoksa kurar (Linux betiklerini bozmaz).
+func durumSatiriKurWslDizin(d, hedefKomut string) error {
+	yol := filepath.Join(d, "settings.json")
+	m, var_, err := ayarlarOku(yol)
+	if err != nil {
+		return err
+	}
+	ham := ayarHam()
+	if sl, ok := m["statusLine"]; ok && !hamBos(sl) {
+		if !strings.Contains(string(sl), durumAnahtar) {
+			return nil // kullanıcının kendi Linux statusLine komutu var: dokunma
+		}
+		var o map[string]any
+		if json.Unmarshal(sl, &o) == nil {
+			if mevcutKomut, _ := o["command"].(string); mevcutKomut != hedefKomut {
+				o["type"] = "command"
+				o["command"] = hedefKomut
+				if yb, errM := json.Marshal(o); errM == nil {
+					m["statusLine"] = yb
+					if errW := ayarlarYaz(yol, m); errW != nil {
+						return errW
+					}
+				}
+			}
+		}
+		return kuruldaIsaretle(ham, d)
+	}
+	if var_ {
+		if _, errS := os.Stat(yol + yedekEki); os.IsNotExist(errS) {
+			if eski, errR := os.ReadFile(yol); errR == nil {
+				_ = dosyaYaz(yol+yedekEki, eski, 0o600)
+			}
+		}
+	}
+	yb, _ := json.Marshal(map[string]any{"type": "command", "command": hedefKomut})
+	m["statusLine"] = yb
+	if err := ayarlarYaz(yol, m); err != nil {
+		return err
+	}
+	return kuruldaIsaretle(ham, d)
+}
+
 // kur sırasında ve gonder başında: tüm geçerli klasörlere kurar ve varsa eski komutu onarır. Hata gönderimi bozmaz.
 func durumSatiriKur() {
 	defer func() {
@@ -390,6 +500,13 @@ func durumSatiriKur() {
 	for _, d := range claudeDizinleri() {
 		if err := durumSatiriKurDizin(d); err != nil {
 			logYaz("durum satırı kurulamadı (%s): %v", filepath.Base(d), err)
+		}
+	}
+	if wslKomut, ok := wslKomutHedefi(durumAnahtar); ok {
+		for _, wd := range claudeWslDizinleri() {
+			if err := durumSatiriKurWslDizin(wd, wslKomut); err != nil {
+				logYaz("WSL durum satırı kurulamadı (%s): %v", filepath.Base(wd), err)
+			}
 		}
 	}
 }

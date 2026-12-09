@@ -4455,25 +4455,32 @@ function officeScene(d, groups, perDev, liveSet, maxUsd, asanlar = new Map(), op
   </section>`;
 }
 
+const CLAUDE_FABLE_KOTA_CARPANI = 2.2;
+const kotaAgirlikOf = (model) => (/^claude-fable/i.test(String(model || "")) ? CLAUDE_FABLE_KOTA_CARPANI : 1);
+
 function dilimBirlestirUI(saatlikSatirlar, besDkSatirlar, ortakCihazSet, modelUygun = null) {
   const saatlikMap = new Map();
   for (const r of saatlikSatirlar || []) {
     if (!r || !ortakCihazSet.has(r.device_id) || !Number.isFinite(r.hour) || !Number.isFinite(r.usd) || r.usd <= 0) continue;
     if (modelUygun && !modelUygun(r.model)) continue;
+    const u = r.usd * kotaAgirlikOf(r.model);
+    if (!(u > 0)) continue;
     const k = `${r.device_id}|${r.hour}`;
     const mu = Number.isFinite(r.max_upd) ? r.max_upd : 0;
     const prev = saatlikMap.get(k);
     if (prev) {
-      prev.usd += r.usd;
+      prev.usd += u;
       if (mu > prev.maxUpd) prev.maxUpd = mu;
     } else {
-      saatlikMap.set(k, { device_id: r.device_id, hour: r.hour, usd: r.usd, maxUpd: mu });
+      saatlikMap.set(k, { device_id: r.device_id, hour: r.hour, usd: u, maxUpd: mu });
     }
   }
   const besMap = new Map();
   for (const r of besDkSatirlar || []) {
     if (!r || !ortakCihazSet.has(r.device_id) || !Number.isFinite(r.bucket) || !Number.isFinite(r.usd) || r.usd <= 0) continue;
     if (modelUygun && !modelUygun(r.model)) continue;
+    const u = r.usd * kotaAgirlikOf(r.model);
+    if (!(u > 0)) continue;
     const saat = Math.floor(r.bucket / 3600) * 3600;
     const k = `${r.device_id}|${saat}`;
     let g = besMap.get(k);
@@ -4481,8 +4488,8 @@ function dilimBirlestirUI(saatlikSatirlar, besDkSatirlar, ortakCihazSet, modelUy
       g = { device_id: r.device_id, toplamUsd: 0, kutular: new Map() };
       besMap.set(k, g);
     }
-    g.toplamUsd += r.usd;
-    g.kutular.set(r.bucket, (g.kutular.get(r.bucket) || 0) + r.usd);
+    g.toplamUsd += u;
+    g.kutular.set(r.bucket, (g.kutular.get(r.bucket) || 0) + u);
   }
   const dilimler = [];
   for (const [k, s] of saatlikMap) {
@@ -4697,7 +4704,7 @@ function grupKotaHesapla(d, groups, gun = null) {
     if (gun !== null && r.d > gun) continue;
     const g = devGrp.get(r.device_id);
     if (!g) continue;
-    g._tmpU += r.usd || 0;
+    g._tmpU += (r.usd || 0) * (sgl === "claude" ? kotaAgirlikOf(r.model) : 1);
     if (sgl === "gemini") {
       if (agyClaudeHavuzuMu(r.model)) g._tmpC += r.usd || 0;
       else g._tmpG += r.usd || 0;
@@ -6956,13 +6963,13 @@ function wireChart(d0, id, { saltHafta = false } = {}) {
   const gdt = $("#gdt");
   if (gdt) gdt.onclick = (e) => { if (e.target.closest("[data-sel-kaldir]")) sec(null); };
   draw();
-  // 1 ve 6 saat modunda 60 sn'de bir yenile; sayfa değişince (grafik DOM'da yokken) zamanlayıcı ve dinleyici kalkar
+  // 1 ve 6 saat modunda 3 dk'da bir yenile; sayfa değişince (grafik DOM'da yokken) zamanlayıcı ve dinleyici kalkar
   clearInterval(refresh);
   refresh = setInterval(async () => {
     if (!$("#gr")) { clearInterval(refresh); removeEventListener("resize", onR); return; }
     if (saltHafta || !MODLAR[mode].bes || document.hidden) return;
     try { d = await loadWeek(); draw(); } catch {}
-  }, 60000);
+  }, 180000);
   const onR = () => { if (!$("#gr")) { removeEventListener("resize", onR); return; } draw(); };
   addEventListener("resize", onR);
 }
@@ -7451,7 +7458,8 @@ function birikimli(saatlik, t, anahtar) {
   let toplam = 0;
   for (const h of saatlik) {
     if (h.hour >= t) break;
-    toplam += h[anahtar] * Math.min(1, (t - h.hour) / 3600);
+    const deger = Number.isFinite(h[anahtar]) ? h[anahtar] : (anahtar === "usd_agirlikli" ? (h.usd || 0) : 0);
+    toplam += deger * Math.min(1, (t - h.hour) / 3600);
   }
   return toplam;
 }
@@ -7493,7 +7501,8 @@ function olcutlerOf(sgl, havuz = "ana") {
   }
   if (sgl === "claude") {
     return [
-      { k: "usd", ad: "API karşılığı, tüm modeller", usd: true },
+      { k: "usd_agirlikli", ad: "Kota ağırlıklı API karşılığı (Fable ×2,2)", usd: true },
+      { k: "usd", ad: "Ham API karşılığı, tüm modeller", usd: true },
       { k: "usd_fablesiz", ad: "API karşılığı, Fable hariç", usd: true },
       { k: "tok", ad: "Toplam token", usd: false },
     ];
@@ -9346,7 +9355,7 @@ async function route() {
   if (!OTURUM.admin && !OTURUM.gor.size && !p.startsWith("/pano/ayarlar")) return go("/pano/hesabim");
   if (!ofisIzinli(sgl) && !p.startsWith("/pano/ayarlar")) return pageOfisKapisi(sgl, aktifSayfa);
   if (!OTURUM.admin && p === "/pano/bilgisayarlar") return pageYoneticiGerekli("bilgisayarlar");
-  if (p === "/pano") { await pageWeek(); refresh = setInterval(() => { if (!document.hidden && location.pathname === "/pano" && !document.activeElement?.matches("input, a, button")) pageWeek(true); }, 60000); return; }
+  if (p === "/pano") { await pageWeek(); refresh = setInterval(() => { if (!document.hidden && location.pathname === "/pano" && !document.activeElement?.matches("input, a, button")) pageWeek(true); }, 300000); return; }
   if (p === "/pano/bilgisayarlar") return pageDevices();
   if (p === "/pano/limit") return pageLimit();
   if (p === "/pano/ayarlar") return pageSettings("genel");

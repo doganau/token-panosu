@@ -12,6 +12,8 @@ import (
 
 func wslYoluMu(string) bool { return false }
 
+func windowsKisaYol(yol string) string { return yol }
+
 func wslEvDizinleri() []string {
 	if !testModu {
 		return nil

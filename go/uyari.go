@@ -16,17 +16,20 @@ import (
 )
 
 const (
-	uyariAnahtar  = "uyari"
-	uyariYedekEki = ".token-panosu-uyari-yedek"
-	uyariOlay     = "UserPromptSubmit"
+	uyariAnahtar   = "uyari"
+	uyariYedekEki  = ".token-panosu-uyari-yedek"
+	uyariOlay      = "UserPromptSubmit"
+	kancaLimitOlay = "Stop"
 )
 
 // Claude Code kancası: her zaman hemen ve 0 ile çıkar, çıktı vermez
 func uyariKomutu() {
 	defer func() { _ = recover() }()
-	_, _ = stdinOku() // kancanın girdisi okunup atılır
-	a, ok := asimOku()
 	simdi := time.Now().Unix()
+	if girdi, ok := stdinOku(); ok && len(girdi) > 0 {
+		limitDurumGirdidenKaydet(girdi, simdi)
+	}
+	a, ok := asimOku()
 	if !ok || a.Mod == "kapali" || a.Mod == "tek" || simdi-a.T > uyariEskime || a.T > simdi+300 {
 		return
 	}
@@ -52,13 +55,17 @@ func uyariKomutu() {
 
 // ---------- kancanın kurulumu (settings.json içindeki hooks.UserPromptSubmit) ----------
 
-func bizimKancaMi(komut string) bool {
+func bizimKancaAnahtarMi(komut, anahtar string) bool {
 	k := strings.TrimSpace(komut)
-	return strings.Contains(k, "token-panosu") && strings.HasSuffix(k, " "+uyariAnahtar)
+	return strings.Contains(k, "token-panosu") && strings.HasSuffix(k, " "+anahtar)
 }
 
-// hooks.UserPromptSubmit listesinde bizim kancamız var mı; varsa çıkarılmış listeyi de döndürür
-func kancaAyikla(liste []any) (bulundu bool, kalan []any) {
+func bizimKancaMi(komut string) bool {
+	return bizimKancaAnahtarMi(komut, uyariAnahtar)
+}
+
+// hooks.<olay> listesinde verilen alt komutlu kancamız var mı; varsa çıkarılmış listeyi de döndürür
+func kancaAyiklaAnahtar(liste []any, anahtar string) (bulundu bool, kalan []any) {
 	for _, e := range liste {
 		grup, ok := e.(map[string]any)
 		if !ok {
@@ -69,7 +76,7 @@ func kancaAyikla(liste []any) (bulundu bool, kalan []any) {
 		var yeniIc []any
 		for _, h := range ic {
 			if hm, ok := h.(map[string]any); ok {
-				if k, _ := hm["command"].(string); bizimKancaMi(k) {
+				if k, _ := hm["command"].(string); bizimKancaAnahtarMi(k, anahtar) {
 					bulundu = true
 					continue
 				}
@@ -87,7 +94,11 @@ func kancaAyikla(liste []any) (bulundu bool, kalan []any) {
 	return
 }
 
-func kancaKomutOnar(liste []any, hedefKomut string) (bulundu bool, degisti bool) {
+func kancaAyikla(liste []any) (bulundu bool, kalan []any) {
+	return kancaAyiklaAnahtar(liste, uyariAnahtar)
+}
+
+func kancaKomutOnarAnahtar(liste []any, anahtar, hedefKomut string) (bulundu bool, degisti bool) {
 	for _, e := range liste {
 		grup, ok := e.(map[string]any)
 		if !ok {
@@ -100,7 +111,7 @@ func kancaKomutOnar(liste []any, hedefKomut string) (bulundu bool, degisti bool)
 				continue
 			}
 			k, _ := hm["command"].(string)
-			if !bizimKancaMi(k) {
+			if !bizimKancaAnahtarMi(k, anahtar) {
 				continue
 			}
 			bulundu = true
@@ -113,7 +124,33 @@ func kancaKomutOnar(liste []any, hedefKomut string) (bulundu bool, degisti bool)
 	return
 }
 
-func uyariKurDizin(d string) error {
+func kancaKomutOnar(liste []any, hedefKomut string) (bulundu bool, degisti bool) {
+	return kancaKomutOnarAnahtar(liste, uyariAnahtar, hedefKomut)
+}
+
+func kancaOlayKur(hooks map[string]any, olay, anahtar, hedefKomut string, timeoutSn int) (degisti bool, err error) {
+	var liste []any
+	if r, ok := hooks[olay]; ok && r != nil {
+		l, ok := r.([]any)
+		if !ok {
+			return false, os.ErrInvalid
+		}
+		liste = l
+	}
+	if bulundu, onarildi := kancaKomutOnarAnahtar(liste, anahtar, hedefKomut); bulundu {
+		if onarildi {
+			hooks[olay] = liste
+		}
+		return onarildi, nil
+	}
+	liste = append(liste, map[string]any{
+		"hooks": []any{map[string]any{"type": "command", "command": hedefKomut, "timeout": timeoutSn}},
+	})
+	hooks[olay] = liste
+	return true, nil
+}
+
+func uyariKurDizinKomutlar(d, uyariKomut, stopKomut string) error {
 	yol := filepath.Join(d, "settings.json")
 	m, var_, err := ayarlarOku(yol)
 	if err != nil {
@@ -125,30 +162,27 @@ func uyariKurDizin(d string) error {
 			return os.ErrInvalid // beklenmeyen biçim: dokunma
 		}
 	}
-	var liste []any
-	if r, ok := hooks[uyariOlay]; ok && r != nil {
-		l, ok := r.([]any)
-		if !ok {
-			return os.ErrInvalid
+	degisti := false
+	if uyariKomut != "" {
+		d1, err1 := kancaOlayKur(hooks, uyariOlay, uyariAnahtar, uyariKomut, 10)
+		if err1 != nil {
+			return err1
 		}
-		liste = l
+		if d1 {
+			degisti = true
+		}
 	}
-	exe, err := filepath.Abs(ikiliYolu())
-	if err != nil {
-		return err
+	if stopKomut != "" {
+		d2, err2 := kancaOlayKur(hooks, kancaLimitOlay, kancaLimitAnahtar, stopKomut, 5)
+		if err2 != nil {
+			return err2
+		}
+		if d2 {
+			degisti = true
+		}
 	}
-	hedefKomut := komutTirnakla(exe) + " " + uyariAnahtar
-	if bulundu, degisti := kancaKomutOnar(liste, hedefKomut); bulundu {
-		if !degisti {
-			return nil
-		}
-		hooks[uyariOlay] = liste
-		hb, err := json.Marshal(hooks)
-		if err != nil {
-			return err
-		}
-		m["hooks"] = hb
-		return ayarlarYaz(yol, m)
+	if !degisti {
+		return nil
 	}
 	if var_ {
 		if _, err := os.Stat(yol + uyariYedekEki); os.IsNotExist(err) {
@@ -161,16 +195,21 @@ func uyariKurDizin(d string) error {
 			}
 		}
 	}
-	liste = append(liste, map[string]any{
-		"hooks": []any{map[string]any{"type": "command", "command": hedefKomut, "timeout": 10}},
-	})
-	hooks[uyariOlay] = liste
 	hb, err := json.Marshal(hooks)
 	if err != nil {
 		return err
 	}
 	m["hooks"] = hb
 	return ayarlarYaz(yol, m)
+}
+
+func uyariKurDizin(d string) error {
+	exe, err := filepath.Abs(ikiliYolu())
+	if err != nil {
+		return err
+	}
+	taban := komutTirnakla(exe)
+	return uyariKurDizinKomutlar(d, taban+" "+uyariAnahtar, taban+" "+kancaLimitAnahtar)
 }
 
 func uyariKayitli() []string {
@@ -201,6 +240,18 @@ func uyariKur() {
 			degisti = true
 		}
 	}
+	if wslStop, ok := wslKomutHedefi(kancaLimitAnahtar); ok {
+		for _, wd := range claudeWslDizinleri() {
+			if err := uyariKurDizinKomutlar(wd, "", wslStop); err != nil {
+				logYaz("WSL limit kancası kurulamadı (%s): %v", filepath.Base(wd), err)
+				continue
+			}
+			if !listedeVar(kayitli, wd) {
+				kayitli = append(kayitli, wd)
+				degisti = true
+			}
+		}
+	}
 	if degisti {
 		ham := ayarHam()
 		b, _ := json.Marshal(kayitli)
@@ -226,15 +277,22 @@ func uyariKaldir() {
 		if json.Unmarshal(r, &hooks) != nil {
 			continue
 		}
-		l, _ := hooks[uyariOlay].([]any)
-		bulundu, kalan := kancaAyikla(l)
-		if !bulundu {
-			continue
+		degisti := false
+		for _, cift := range [][2]string{{uyariOlay, uyariAnahtar}, {kancaLimitOlay, kancaLimitAnahtar}} {
+			l, _ := hooks[cift[0]].([]any)
+			bulundu, kalan := kancaAyiklaAnahtar(l, cift[1])
+			if !bulundu {
+				continue
+			}
+			degisti = true
+			if len(kalan) == 0 {
+				delete(hooks, cift[0])
+			} else {
+				hooks[cift[0]] = kalan
+			}
 		}
-		if len(kalan) == 0 {
-			delete(hooks, uyariOlay)
-		} else {
-			hooks[uyariOlay] = kalan
+		if !degisti {
+			continue
 		}
 		if len(hooks) == 0 {
 			delete(m, "hooks")

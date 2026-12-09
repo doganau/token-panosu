@@ -46,12 +46,18 @@ func claudeMasaustuDizinleri() []string {
 			if !g.IsDir() {
 				continue
 			}
-			if !strings.Contains(strings.ToLower(g.Name()), "claude") {
+			adK := strings.ToLower(g.Name())
+			if !strings.Contains(adK, "claude") && !strings.Contains(adK, "anthropic") {
 				continue
 			}
 			p := filepath.Join(paketKok, g.Name())
 			ekle(filepath.Join(p, "LocalCache", "Roaming", "Claude"))
 			ekle(filepath.Join(p, "LocalCache", "Local", "Claude"))
+			ekle(filepath.Join(p, "LocalCache", "Roaming", "AnthropicClaude"))
+			ekle(filepath.Join(p, "LocalCache", "Local", "AnthropicClaude"))
+			ekle(filepath.Join(p, "LocalCache", "Roaming", "Claude-Data"))
+			ekle(filepath.Join(p, "LocalState", "Claude"))
+			ekle(filepath.Join(p, "RoamingState", "Claude"))
 		}
 	}
 	if testModu {
@@ -65,6 +71,7 @@ func claudeMasaustuDizinleri() []string {
 		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
 			msixTara(filepath.Join(localApp, "Packages"))
 			ekle(filepath.Join(localApp, "Claude"))
+			ekle(filepath.Join(localApp, "Claude-Data"))
 			ekle(filepath.Join(localApp, "AnthropicClaude"))
 		}
 	}
@@ -73,6 +80,8 @@ func claudeMasaustuDizinleri() []string {
 		ekle(filepath.Join(ev, "AppData", "Roaming", "Claude"))
 		msixTara(filepath.Join(ev, "AppData", "Local", "Packages"))
 		ekle(filepath.Join(ev, "AppData", "Local", "Claude"))
+		ekle(filepath.Join(ev, "AppData", "Local", "Claude-Data"))
+		ekle(filepath.Join(ev, "AppData", "Local", "AnthropicClaude"))
 		if !testModu {
 			if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
 				ekle(filepath.Join(genislet(xdg), "Claude"))
@@ -505,7 +514,7 @@ func limitMasaustuOku(simdi int64) (limitDosyasi, bool) {
 }
 
 // Gönderilecek limit: Claude masaüstü uygulaması (plan-usage-history.json, kaynak_app=1) önceliklidir;
-// uygulama 2 saatten uzun süredir güncellememişse ya da hiç yoksa CLI statusLine (limit_durum.json,
+// uygulama 20 dakikadan uzun süredir güncellememişse ya da hiç yoksa CLI statusLine/kanca (limit_durum.json,
 // kaynak_app=0) yedek olarak alınır ve her durumda kesin seven_day.resets_at / aktif five_hour ile zenginleştirilir.
 func limitBirlesik(simdi int64) (limitDosyasi, bool) {
 	md, mdVar := limitMasaustuOku(simdi)

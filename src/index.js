@@ -12,7 +12,7 @@
 //  - Veriler saatlik (UTC saat başı, epoch saniye) saklanır.
 //  - Hafta Cumartesi 09:00 Türkiye (UTC+3) = Cumartesi 06:00 UTC başlar; günler 09:00 -> 09:00.
 import APP from "./app.html";
-import { satirOf, satirKaynak, yeniSatirMi, etkinHafta, etkin5, pencereAnahtari, dilimBirlestir, kotaPaylastir, APP_ONCELIK_SN, SAAT } from "./limit.mjs";
+import { satirOf, satirKaynak, yeniSatirMi, etkinHafta, etkin5, pencereAnahtari, dilimBirlestir, kotaPaylastir, kotaAgirlikOf, APP_ONCELIK_SN, SAAT } from "./limit.mjs";
 import { YERLESIK, birlestir, fiyatBul, kayitBul, eslesenModelBul, fiyatlariIndir, esikler, tabanAd, saglayiciOf, gemini3pModelMi } from "./fiyat.mjs";
 import KUR_SH from "../istemci/kur.sh";
 import KUR_PS1 from "../istemci/kur.ps1";
@@ -131,6 +131,7 @@ function semaHazirla(env) {
     `CREATE TABLE IF NOT EXISTS usage_h (device_id TEXT NOT NULL, hour INTEGER NOT NULL, model TEXT NOT NULL, sid TEXT NOT NULL DEFAULT '', input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, cw5m INTEGER NOT NULL DEFAULT 0, cw1h INTEGER NOT NULL DEFAULT 0, cr INTEGER NOT NULL DEFAULT 0, messages INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (device_id, hour, model, sid))`,
     `CREATE INDEX IF NOT EXISTS devices_uye ON devices(uye_id)`,
     `CREATE INDEX IF NOT EXISTS usage_5m_bucket ON usage_5m(bucket)`,
+    `CREATE INDEX IF NOT EXISTS usage_5m_bucket_dev_model ON usage_5m(bucket, device_id, model)`,
     `CREATE INDEX IF NOT EXISTS usage_h_hour ON usage_h(hour)`,
     `CREATE INDEX IF NOT EXISTS usage_h_model_hour ON usage_h(model, hour)`,
     `CREATE INDEX IF NOT EXISTS usage_h_manuel ON usage_h(hour DESC) WHERE sid LIKE 'manuel:%'`,
@@ -152,7 +153,7 @@ function semaHazirla(env) {
   ];
   semaSoz = (async () => {
     const [hazirIdx, hazirKolon] = await Promise.all([
-      env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'usage_h_manuel' LIMIT 1").first(),
+      env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'usage_5m_bucket_dev_model' LIMIT 1").first(),
       env.DB.prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name = 'bildirim_mod' LIMIT 1").first().catch(() => null),
     ]);
     if (hazirIdx && hazirKolon) return;
@@ -500,7 +501,8 @@ function ayarTemizle(ham, taban = VARSAYILAN_AYAR) {
 let ayarBellek = null;
 let ayarYuklendiAt = 0;
 let ayarSurum = 0;
-const EDGE_ONBELLEK_ONEK = "https://onbellek.token-panosu.internal/v4/";
+let edgeOrigin = VARSAYILAN_ORIGIN;
+const EDGE_ONBELLEK_YOL = "/__tp_cache/v5/";
 const edgeYazilanUrller = new Set();
 
 function edgeOnbellekAl() {
@@ -512,7 +514,7 @@ function edgeOnbellekAl() {
 }
 
 function edgeUrlKur(yol, surum = ayarSurum) {
-  return `${EDGE_ONBELLEK_ONEK}${surum}/${yol}`;
+  return `${edgeOrigin}${EDGE_ONBELLEK_YOL}${surum}/${yol}`;
 }
 
 async function edgeJsonOku(yol) {
@@ -567,10 +569,18 @@ async function edgeAktifAnahtarlariSil() {
   } catch {}
 }
 
-async function edgeHaftaAnahtarlariSil(sistemAyar, otoMap, now) {
+async function edgeHaftaAnahtarlariSil(sistemAyar, otoMap, now, sglListe = SAGLAYICILAR) {
+  const sglSet = new Set(sglListe && sglListe.length ? sglListe : SAGLAYICILAR);
+  for (const k of [...haftaYanitOnbellek.keys()]) {
+    if (sglSet.has(k.split("|")[0])) haftaYanitOnbellek.delete(k);
+  }
+  for (const k of [...limitAnalizOnbellek.keys()]) {
+    if (sglSet.has(k.split("|")[0])) limitAnalizOnbellek.delete(k);
+  }
   const hsHarita = haftaSifirlamaHaritasi(sistemAyar, otoMap, now);
   const yollar = [];
-  for (const s of SAGLAYICILAR) {
+  for (const s of sglSet) {
+    if (!hsHarita[s]) continue;
     const cur = weekStartFor(now, hsHarita[s].baz);
     yollar.push(`hafta/${s}/${cur}`, `limit-analiz/${s}-ana/${cur}`, `limit-analiz/${s}-3p/${cur}`);
   }
@@ -578,7 +588,14 @@ async function edgeHaftaAnahtarlariSil(sistemAyar, otoMap, now) {
   const isler = [edgeYollariSil(yollar)];
   if (edge) {
     for (const u of [...edgeYazilanUrller]) {
-      if (u.includes("/hafta/") || u.includes("/limit-analiz/")) {
+      let eslesti = false;
+      for (const s of sglSet) {
+        if (u.includes(`/hafta/${s}/`) || u.includes(`/limit-analiz/${s}-`)) {
+          eslesti = true;
+          break;
+        }
+      }
+      if (eslesti) {
         edgeYazilanUrller.delete(u);
         isler.push(edge.delete(new Request(u, { method: "GET" })).catch(() => false));
       }
@@ -763,8 +780,8 @@ async function asimTablosuSaglayici(env, now, saglayici = "claude") {
     return m;
   }
   const dilimAlt = altSaat;
-  const modelSarti = claudeMu ? " AND model >= 'claude-' AND model < 'claude.'" : "";
-  const [devices, uyeler, lim, fable, haftaAyar, uyeOfisMap, gecmisW, kullanim, kullanim5] = await Promise.all([
+  const modelSarti = saglayiciModelSql(saglayici, "u");
+  const [devices, uyeler, lim, fable, haftaAyar, uyeOfisMap, gecmisW] = await Promise.all([
     env.DB.prepare("SELECT id, label, uye_id, izinli_saglayici, srv_flags FROM devices").all(),
     env.DB.prepare("SELECT id, ad FROM uyeler").all(),
     claudeMu
@@ -782,18 +799,6 @@ async function asimTablosuSaglayici(env, now, saglayici = "claude") {
           .bind(wk, wk + WEEK).all()
       : env.DB.prepare("SELECT device_id, t, w_pct, w_reset, ham FROM saglayici_limit_gecmis WHERE saglayici = ? AND t >= ? AND t < ? ORDER BY t LIMIT 5000")
           .bind(saglayici, wk, wk + WEEK).all(),
-    env.DB.prepare(
-      `SELECT device_id, hour, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr, MAX(updated_at) AS max_upd
-         FROM usage_v
-        WHERE hour >= ? AND hour < ?${modelSarti}
-        GROUP BY device_id, hour, model`
-    ).bind(altSaat, wk + WEEK).all(),
-    env.DB.prepare(
-      `SELECT device_id, bucket, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
-         FROM usage5_v
-        WHERE bucket >= ?${modelSarti}
-        GROUP BY device_id, bucket, model`
-    ).bind(dilimAlt).all(),
   ]);
   const tabanT = Math.max(
     (haftaAyar && haftaAyar.limit_taban_t) || 0,
@@ -861,6 +866,23 @@ async function asimTablosuSaglayici(env, now, saglayici = "claude") {
   if (anaPct === null && fpct === null) {
     return asimSakla(edgeAnahtar, m, now, nesil);
   }
+
+  const haricRows = await haricGetir(env, now);
+  const hk = haricSqlKosul(haricRows, "u");
+  const [kullanim, kullanim5] = await Promise.all([
+    env.DB.prepare(
+      `SELECT u.device_id, u.hour, u.model, SUM(u.input) input, SUM(u.output) output, SUM(u.cw5m) cw5m, SUM(u.cw1h) cw1h, SUM(u.cr) cr, MAX(u.updated_at) AS max_upd
+         FROM usage_h u
+        WHERE u.hour >= ? AND u.hour < ?${modelSarti}${hk.sql}
+        GROUP BY u.device_id, u.hour, u.model`
+    ).bind(altSaat, wk + WEEK, ...hk.params).all(),
+    env.DB.prepare(
+      `SELECT u.device_id, u.bucket, u.model, SUM(u.input) input, SUM(u.output) output, SUM(u.cw5m) cw5m, SUM(u.cw1h) cw1h, SUM(u.cr) cr
+         FROM usage_5m u
+        WHERE u.bucket >= ? AND u.bucket < ?${modelSarti}${hk.sql}
+        GROUP BY u.bucket, u.device_id, u.model`
+    ).bind(dilimAlt, wk + WEEK, ...hk.params).all(),
+  ]);
 
   const grupOf = new Map();
   for (const g of gruplar.values()) for (const id of g.devs) grupOf.set(id, g);
@@ -1731,6 +1753,9 @@ async function cihazTamSil(env, devId) {
     );
   }
   await env.DB.batch(stmts);
+  kilitOnbellek = { t: 0, results: null };
+  haricOnbellek = { t: 0, rows: null };
+  sonGonderimVeri.clear();
   const temizAyar = ayarAnahtarSil(sistemAyar, "c:" + id);
   if (temizAyar) await ayarKaydet(env, temizAyar);
   else await onbellekSurumArttir(env);
@@ -2540,17 +2565,75 @@ async function handleIngest(req, env, ctx) {
   }
 
   // Sunucudaki mevcut satırlar (gönderim penceresi): hem azalma kontrolü hem de yalnızca değişeni yazmak için.
-  // D1 ücretsiz planında günlük yazma sınırı var; her 5 dakikada yüzlerce aynı satırı yeniden yazmamak gerekir.
+  // D1 ücretsiz planında günlük okuma/yazma sınırı var:
+  //   1) Tüm gönderim değişmediyse (RAM + Edge Cache) usage_h / usage_5m hiç okunmaz (0 satır).
+  //   2) Yalnızca son 2 saat değiştiyse (eski 190 saat birebir aynıysa) D1'den yalnızca son 2 saat okunur (~%95 tasarruf).
+  //   3) Eski saatlerde 1 token bile değişirse özet uyuşmaz ve tam 192 saatlik denetime otomatik düşülür.
+  const sistemAyar = await ayarYukle(env);
+  const dvVar = !!(body.dv && typeof body.dv === "object" && !Array.isArray(body.dv) && Object.keys(body.dv).length > 0);
+  const onbYenilendiVar = Array.isArray(body.oy) && body.oy.length > 0;
+  const kuculenBayrakVar = Array.isArray(body.c) && body.c.some((f) => f && typeof f.k === "string" && f.k.startsWith("kuculen_"));
+  const hamVeriVar = rowsVHam.length > 0 || dilimVHam.length > 0;
+  const sonIkiSaat = Math.floor(now / 3600) * 3600 - 3600;
+  const fableKesimVar = rowsVHam.some((r) => fableKesilmisSatir(r.model, r.h));
+  const imzaTemel = [
+    etkinPaket,
+    row.srv_flags || "",
+    row.hesaplar || "",
+    row.hesap_eposta || "",
+    row.hesap_gecis || "",
+    body.hesap || null,
+    body.eposta || null,
+  ];
+  let veriImza = "";
+  let eskiSaatImza = "";
+  if (!dvVar && !onbYenilendiVar && !kuculenBayrakVar && hamVeriVar) {
+    const eskiSaatRows = rowsVHam.filter((r) => r.h < sonIkiSaat);
+    [veriImza, eskiSaatImza] = await Promise.all([
+      sha256Hex(enc.encode(JSON.stringify([...imzaTemel, rowsVHam, dilimVHam]))),
+      !fableKesimVar
+        ? sha256Hex(enc.encode(JSON.stringify([...imzaTemel, eskiSaatRows])))
+        : Promise.resolve(""),
+    ]);
+  }
+  let oncekiVeri = veriImza ? sonGonderimVeri.get(device) : null;
+  if (veriImza && (!oncekiVeri || oncekiVeri.surum !== ayarSurum || now - oncekiVeri.t >= 3600)) {
+    const edgeOnceki = await edgeJsonOku(`ingest-imza/${device}`);
+    if (edgeOnceki && edgeOnceki.surum === ayarSurum && now - edgeOnceki.t < 3600) {
+      oncekiVeri = edgeOnceki;
+      if (sonGonderimVeri.size >= 64) sonGonderimVeri.clear();
+      sonGonderimVeri.set(device, edgeOnceki);
+    }
+  }
+  const veriDegismedi = !!(oncekiVeri && oncekiVeri.imza === veriImza && oncekiVeri.surum === ayarSurum && now - oncekiVeri.t < 3600);
+  const eskiSaatDegismedi = !!(
+    !veriDegismedi &&
+    !fableKesimVar &&
+    eskiSaatImza &&
+    oncekiVeri &&
+    oncekiVeri.eskiImza === eskiSaatImza &&
+    oncekiVeri.eskiSaatSinir === sonIkiSaat &&
+    oncekiVeri.surum === ayarSurum &&
+    now - oncekiVeri.t < 3600
+  );
+  const prevHGerekli = !veriDegismedi && (rowsVHam.length > 0 || dvVar);
+  const prev5Gerekli = !veriDegismedi && (dilimVHam.length > 0 || dvVar);
+
   const pencereBasi = Math.floor(now / 3600) * 3600 - 191 * 3600;
-  const prevHAlt = rowsVHam.reduce((mn, r) => (r.h < mn ? r.h : mn), pencereBasi);
+  const prevHAlt = eskiSaatDegismedi
+    ? sonIkiSaat
+    : rowsVHam.reduce((mn, r) => (r.h < mn ? r.h : mn), pencereBasi);
   const dilimBasi = Math.floor((now - 4 * 3600) / 300) * 300;
-  const [sistemAyar, prevH, prev5, kilitRows, uyeOfisMap, otoMap] = await Promise.all([
-    ayarYukle(env),
-    env.DB.prepare("SELECT hour, model, sid, input, output, cw5m, cw1h, cr, messages FROM usage_h WHERE device_id = ? AND hour >= ?")
-      .bind(device, prevHAlt).all(),
-    env.DB.prepare("SELECT bucket, model, sid, input, output, cw5m, cw1h, cr, messages FROM usage_5m WHERE device_id = ? AND bucket >= ?")
-      .bind(device, dilimBasi).all(),
-    env.DB.prepare("SELECT saglayici, hesap_ozet, eposta FROM hesap_kilit").all(),
+  const [prevH, prev5, kilitRows, uyeOfisMap, otoMap] = await Promise.all([
+    prevHGerekli
+      ? env.DB.prepare("SELECT hour, model, sid, input, output, cw5m, cw1h, cr, messages FROM usage_h WHERE device_id = ? AND hour >= ?")
+          .bind(device, prevHAlt).all()
+      : Promise.resolve({ results: [] }),
+    prev5Gerekli
+      ? env.DB.prepare("SELECT bucket, model, sid, input, output, cw5m, cw1h, cr, messages FROM usage_5m WHERE device_id = ? AND bucket >= ?")
+          .bind(device, dilimBasi).all()
+      : Promise.resolve({ results: [] }),
+    hesapKilitGetir(env, now),
     uyeOfisHaritasiGetir(env, now),
     otoSifirlamaGetir(env, now),
   ]);
@@ -3030,6 +3113,10 @@ async function handleIngest(req, env, ctx) {
       yazilacak.push(env.DB.prepare("INSERT INTO haric (device_id, sid, added_at, note) VALUES (?,?,?,?) ON CONFLICT(device_id, sid) DO NOTHING")
         .bind(device, kok, now, "devam eden sohbetten devralındı"));
     }
+    if (haricKokler.size > 0) {
+      haricOnbellek = { t: 0, rows: null };
+      await edgeYollariSil(["haric-liste"]);
+    }
   }
   // Eski sid'li satırları körlemesine IN(...) taramasıyla değil, bellekteki prevH/prev5 içinden tam PK ile sil
   if (eskiSidler.length > 0) {
@@ -3129,7 +3216,7 @@ async function handleIngest(req, env, ctx) {
   const onbellekYazilacak = yazilacak.length > 0;
   // 8 günden eski 5-dakikalık dilimleri saatte en fazla bir kez temizle (marjinal kota dağıtımı tam hafta + 1 gün saklar)
   const simdikiSaatNo = Math.floor(now / 3600);
-  if (now % 3600 < 300 && sonDilimTemizlikSaat.get(device) !== simdikiSaatNo) {
+  if (!veriDegismedi && now % 3600 < 300 && sonDilimTemizlikSaat.get(device) !== simdikiSaatNo) {
     if (sonDilimTemizlikSaat.size > 500) sonDilimTemizlikSaat.clear();
     sonDilimTemizlikSaat.set(device, simdikiSaatNo);
     yazilacak.push(env.DB.prepare("DELETE FROM usage_5m WHERE device_id = ? AND bucket < ?").bind(device, now - 8 * 86400));
@@ -3205,6 +3292,8 @@ async function handleIngest(req, env, ctx) {
   }
 
   // Ek sağlayıcı limit okumaları (sürüm 18+: ör. Codex yerel rate_limits, Antigravity agy statusLine / userStatus)
+  const degisenSgl = new Set();
+  if (limitYazildi) degisenSgl.add("claude");
   for (const sgl of ["chatgpt", "gemini"]) {
     const plim = kabulPlim[sgl];
     if (!plim) continue;
@@ -3217,13 +3306,14 @@ async function handleIngest(req, env, ctx) {
     const hamStr = JSON.stringify(plim.r);
     const son = await env.DB.prepare("SELECT t, w_pct, w_reset, h_pct, h_reset, ham FROM saglayici_limit_gecmis WHERE saglayici = ? AND device_id = ? ORDER BY t DESC LIMIT 1")
       .bind(sgl, device).first();
-    if (yeniSatirMi(son, s) || (son && s.t > son.t && son.ham !== hamStr)) {
+    if (sglLimitDegistiMi(son, s, plim)) {
       limitYazildi = true;
+      degisenSgl.add(sgl);
       const ls = [
         env.DB.prepare("INSERT OR IGNORE INTO saglayici_limit_gecmis (saglayici, device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?,?,?,?,?,?,?,?)")
           .bind(sgl, device, s.t, s.w_pct, s.w_reset, s.h_pct, s.h_reset, hamStr),
       ];
-      if (s.w_pct !== null && (!son || son.w_pct !== s.w_pct || son.w_reset !== s.w_reset)) {
+      if (s.w_pct !== null && (!son || son.w_pct === null || Math.abs(son.w_pct - s.w_pct) >= 0.5 || Math.abs((son.w_reset || 0) - (s.w_reset || 0)) >= 3600)) {
         ls.push(saglayiciLimitLogYenile(env, sgl, hs, sglEkTaban(sistemAyar, sgl, hs)));
       }
       await env.DB.batch(ls);
@@ -3231,17 +3321,22 @@ async function handleIngest(req, env, ctx) {
   }
 
   // Yalnızca yeni ya da değişmiş (ve aktif oturum toplamı aşağı çekilmemiş) satırlar yazılır
-  const yeniH = kabulRowsV.filter(
-    (r) =>
-      !azalanGrupSet.has(`${r.h}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`) &&
-      eskiH.get(`${r.h}|${r.model}|${r.sid}`) !== vkey(r.vals)
-  );
-  const yeni5 = kabulDilimV.filter(
-    (r) =>
-      !azalan5GrupSet.has(`${r.t}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`) &&
-      !azalanGrupSet.has(`${Math.floor(r.t / 3600) * 3600}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`) &&
-      eski5.get(`${r.t}|${r.model}|${r.sid}`) !== vkey(r.vals)
-  );
+  const yeniH = veriDegismedi
+    ? []
+    : kabulRowsV.filter(
+        (r) =>
+          !(eskiSaatDegismedi && r.h < sonIkiSaat) &&
+          !azalanGrupSet.has(`${r.h}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`) &&
+          eskiH.get(`${r.h}|${r.model}|${r.sid}`) !== vkey(r.vals)
+      );
+  const yeni5 = veriDegismedi
+    ? []
+    : kabulDilimV.filter(
+        (r) =>
+          !azalan5GrupSet.has(`${r.t}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`) &&
+          !azalanGrupSet.has(`${Math.floor(r.t / 3600) * 3600}|${efektifSid(r.sid)}|${anomaliModelAnahtari(r.model)}`) &&
+          eski5.get(`${r.t}|${r.model}|${r.sid}`) !== vkey(r.vals)
+      );
 
   const m5 = yeni5.map((r) => env.DB.prepare(
     `INSERT INTO usage_5m (device_id, bucket, model, sid, input, output, cw5m, cw1h, cr, messages)
@@ -3259,6 +3354,12 @@ async function handleIngest(req, env, ctx) {
   ).bind(device, r.h, r.model, r.sid, ...r.vals, now));
   for (let i = 0; i < m5.length; i += 400) await env.DB.batch(m5.slice(i, i + 400));
   for (let i = 0; i < stmts.length; i += 400) await env.DB.batch(stmts.slice(i, i + 400));
+  if (!veriDegismedi && veriImza && !engelliSaglayici.size && azalanGrupSet.size === 0 && azalan5GrupSet.size === 0 && !usageHSilindi && Object.keys(cihazGecis).length === Object.keys(eskiGecis).length) {
+    if (sonGonderimVeri.size >= 64) sonGonderimVeri.clear();
+    const imzaKayit = { imza: veriImza, eskiImza: eskiSaatImza, eskiSaatSinir: sonIkiSaat, t: now, surum: ayarSurum };
+    sonGonderimVeri.set(device, imzaKayit);
+    await edgeJsonYaz(`ingest-imza/${device}`, imzaKayit, 3600);
+  }
   if (yeniH.length > 0 && ilkSaatOnbellek.results) {
     const mevcutIlk = new Map(ilkSaatOnbellek.results.map((x) => [x.model, x.h]));
     const ilkDegisti = yeniH.some((r) => {
@@ -3288,10 +3389,13 @@ async function handleIngest(req, env, ctx) {
       }
     }
   }
-  if (stmts.length > 0 || m5.length > 0 || onbellekYazilacak || limitYazildi || otoResetDegisti) {
-    haftaYanitOnbellek.clear();
-    limitAnalizOnbellek.clear();
-    await edgeHaftaAnahtarlariSil(sistemAyar, otoMap, now);
+  for (const r of yeniH) degisenSgl.add(saglayiciOf(r.model));
+  for (const r of yeni5) degisenSgl.add(saglayiciOf(r.model));
+  if (usageHSilindi || asimUyelikDegisti || yeniKilitStmts.length > 0 || otoResetDegisti) {
+    for (const s of SAGLAYICILAR) degisenSgl.add(s);
+  }
+  if (degisenSgl.size > 0) {
+    await edgeHaftaAnahtarlariSil(sistemAyar, otoMap, now, [...degisenSgl]);
   }
   if (asimUyelikDegisti) {
     asimOnbellekTemizle();
@@ -3303,9 +3407,13 @@ async function handleIngest(req, env, ctx) {
       })
     );
   }
+  if (yeniKilitStmts.length > 0) kilitOnbellek = { t: 0, results: null };
   // bildirimler (sürüm 14+; eskiler yok sayar): tek küçük okuma. Eşik = istemcinin bildirdiği ile sunucudaki kaydın büyüğü (tekrar gösterimi önler)
   const esik = Math.max(bs === null ? 0 : bs, (old && old.bildirim_son) || 0);
-  const { results: bild } = await env.DB.prepare("SELECT id, baslik, metin FROM bildirimler WHERE id > ? AND bitis > ? ORDER BY id LIMIT 3").bind(esik, now).all();
+  const bild = (await aktifBildirimlerGetir(env, now))
+    .filter((b) => b.id > esik && b.bitis > now)
+    .slice(0, 3)
+    .map(({ id, baslik, metin }) => ({ id, baslik, metin }));
   await fiyatYukle(env, ctx);
   let asim = null;
   const bildirimMod = bildirimModTemizle(row.bildirim_mod);
@@ -3428,17 +3536,96 @@ const haftaYanitOnbellek = new Map();
 const limitAnalizOnbellek = new Map();
 let ilkSaatOnbellek = { t: 0, results: null };
 const railGecmisOnbellek = new Map();
+const sonGonderimVeri = new Map();
+let kilitOnbellek = { t: 0, results: null };
+let bildirimOnbellek = { t: 0, results: null };
+let haricOnbellek = { t: 0, rows: null };
 
 function okumaOnbellekTemizle(gecmisDahil = false) {
   asimOnbellekTemizle();
   haftaYanitOnbellek.clear();
   limitAnalizOnbellek.clear();
+  sonGonderimVeri.clear();
+  kilitOnbellek = { t: 0, results: null };
+  bildirimOnbellek = { t: 0, results: null };
+  haricOnbellek = { t: 0, rows: null };
   if (gecmisDahil) {
     ilkSaatOnbellek = { t: 0, results: null };
     railGecmisOnbellek.clear();
     uyeOfisBellek = { t: 0, map: null };
     otoSifirlamaBellek = { t: 0, map: null };
   }
+}
+
+async function haricGetir(env, now) {
+  if (haricOnbellek.rows && now - haricOnbellek.t < 600) return haricOnbellek.rows;
+  const edgeKayit = await edgeJsonOku("haric-liste");
+  if (Array.isArray(edgeKayit)) {
+    haricOnbellek = { t: now, rows: edgeKayit };
+    return edgeKayit;
+  }
+  const r = await env.DB.prepare("SELECT device_id, sid FROM haric").all();
+  const rows = r.results || [];
+  haricOnbellek = { t: now, rows };
+  await edgeJsonYaz("haric-liste", rows, 600);
+  return rows;
+}
+
+// Küçük haric tablosunda (<=40 kayıt) satır başına NOT EXISTS alt-sorgusu yerine doğrudan koşul üretir:
+// D1'de her taranan satır için haric indeks okuması yapılmadığından okuma maliyetini ~%50 düşürür.
+function haricSqlKosul(haricRows, alias = "u") {
+  if (!haricRows || !haricRows.length) return { sql: "", params: [] };
+  const p = alias ? alias + "." : "";
+  if (haricRows.length > 40) {
+    return { sql: ` AND NOT EXISTS (SELECT 1 FROM haric x WHERE x.device_id = ${p}device_id AND x.sid = ${p}sid)`, params: [] };
+  }
+  const parcalar = haricRows.map(() => `(${p}device_id = ? AND ${p}sid = ?)`);
+  const params = [];
+  for (const h of haricRows) params.push(h.device_id, h.sid);
+  return { sql: ` AND NOT (${parcalar.join(" OR ")})`, params };
+}
+
+function saglayiciModelSql(sgl, alias = "u") {
+  const p = alias ? alias + "." : "";
+  if (sgl === "claude") return ` AND ${p}model >= 'claude-' AND ${p}model < 'claude.'`;
+  if (sgl === "gemini") return ` AND ((${p}model >= 'agy-' AND ${p}model < 'agy.') OR (${p}model >= 'gemini-' AND ${p}model < 'gemini.'))`;
+  if (sgl === "chatgpt") {
+    return ` AND NOT (${p}model >= 'claude-' AND ${p}model < 'claude.') AND NOT (${p}model >= 'agy-' AND ${p}model < 'agy.') AND NOT (${p}model >= 'gemini-' AND ${p}model < 'gemini.')`;
+  }
+  return "";
+}
+
+async function hesapKilitGetir(env, now) {
+  if (kilitOnbellek.results && now - kilitOnbellek.t < 120) return kilitOnbellek;
+  const r = await env.DB.prepare("SELECT saglayici, hesap_ozet, eposta, etiket, kilitlendi_at, cihaz_id FROM hesap_kilit").all();
+  kilitOnbellek = { t: now, results: r.results || [] };
+  return kilitOnbellek;
+}
+
+async function aktifBildirimlerGetir(env, now) {
+  if (bildirimOnbellek.results && now - bildirimOnbellek.t < 120) return bildirimOnbellek.results;
+  const r = await env.DB.prepare("SELECT id, baslik, metin, bitis FROM bildirimler WHERE bitis > ? ORDER BY id").bind(now).all();
+  bildirimOnbellek = { t: now, results: r.results || [] };
+  return bildirimOnbellek.results;
+}
+
+function sglLimitDegistiMi(son, s, plim) {
+  if (!son || s.t - son.t >= 3600) return true;
+  if ((s.w_pct !== null) !== (son.w_pct !== null)) return true;
+  if ((s.h_pct !== null) !== (son.h_pct !== null)) return true;
+  if (s.w_pct !== null && Math.abs(s.w_pct - son.w_pct) >= 0.5) return true;
+  if (s.h_pct !== null && Math.abs(s.h_pct - son.h_pct) >= 2) return true;
+  if (Math.abs((s.w_reset || 0) - (son.w_reset || 0)) >= 3600) return true;
+  let eskiHam = null;
+  try { eskiHam = son.ham ? JSON.parse(son.ham) : null; } catch {}
+  if (!eskiHam || typeof eskiHam !== "object") return true;
+  for (const k of ["agy_gemini.used_percentage", "agy_claude.used_percentage", "thirty_day.used_percentage"]) {
+    const yeniV = Number.isFinite(plim.r[k]) ? plim.r[k] : null;
+    const eskiV = Number.isFinite(eskiHam[k]) ? eskiHam[k] : null;
+    if ((yeniV !== null) !== (eskiV !== null)) return true;
+    if (yeniV !== null && Math.abs(yeniV - eskiV) >= 0.5) return true;
+  }
+  return false;
 }
 
 async function ilkSaatleriGetir(env, now) {
@@ -3448,6 +3635,8 @@ async function ilkSaatleriGetir(env, now) {
     ilkSaatOnbellek = { t: now, results: edgeKayit };
     return edgeKayit;
   }
+  const haricRows = await haricGetir(env, now);
+  const hk = haricSqlKosul(haricRows, "u");
   const r = await env.DB.prepare(
     `WITH RECURSIVE m(model) AS (
        SELECT MIN(model) FROM usage_h
@@ -3457,11 +3646,10 @@ async function ilkSaatleriGetir(env, now) {
      )
      SELECT m.model AS model,
             (SELECT u.hour FROM usage_h u
-              WHERE u.model = m.model
-                AND NOT EXISTS (SELECT 1 FROM haric x WHERE x.device_id = u.device_id AND x.sid = u.sid)
+              WHERE u.model = m.model${hk.sql}
               ORDER BY u.hour ASC LIMIT 1) AS h
        FROM m WHERE m.model IS NOT NULL`
-  ).all();
+  ).bind(...hk.params).all();
   const temiz = (r.results || []).filter((x) => Number.isFinite(x.h));
   ilkSaatOnbellek = { t: now, results: temiz };
   await edgeJsonYaz("ilk-saat", temiz, 21600);
@@ -3482,11 +3670,13 @@ async function railGecmisGetir(env, baz, from, ustSinir, now) {
     railGecmisOnbellek.set(anahtar, { t: now, results: edgeKayit });
     return edgeKayit;
   }
+  const haricRows = await haricGetir(env, now);
+  const hk = haricSqlKosul(haricRows, "u");
   const r = await env.DB.prepare(
-    `SELECT ((hour - CAST(? AS INTEGER)) / CAST(? AS INTEGER)) AS w, device_id, model,
-            SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
-       FROM usage_v WHERE hour >= ? AND hour < ? GROUP BY w, device_id, model`
-  ).bind(baz, WEEK, from, ustSinir).all();
+    `SELECT ((u.hour - CAST(? AS INTEGER)) / CAST(? AS INTEGER)) AS w, u.device_id, u.model,
+            SUM(u.input) input, SUM(u.output) output, SUM(u.cw5m) cw5m, SUM(u.cw1h) cw1h, SUM(u.cr) cr
+       FROM usage_h u WHERE u.hour >= ? AND u.hour < ?${hk.sql} GROUP BY w, u.device_id, u.model`
+  ).bind(baz, WEEK, from, ustSinir, ...hk.params).all();
   const rows = r.results || [];
   if (railGecmisOnbellek.size > 24) railGecmisOnbellek.clear();
   railGecmisOnbellek.set(anahtar, { t: now, results: rows });
@@ -3603,7 +3793,7 @@ async function handleWeek(env, url, ctx, erisim = null) {
   const ozetImza = SAGLAYICILAR.map((s) => `${s}:${hsHarita[s].baz}:${hsHarita[s].kaynak}:${saglayiciKullanimTabanOf(sistemAyar, s)}`).join(",");
   const onbellekAnahtari = `${saglayici}|${start}|${ozetImza}`;
   const onbellekKaydi = haftaYanitOnbellek.get(onbellekAnahtari);
-  if (onbellekKaydi && now - onbellekKaydi.t < 55) {
+  if (onbellekKaydi && now - onbellekKaydi.t < 180) {
     return json(haftaYanitiSuz({ ...onbellekKaydi.veri, now }, erisim, saglayici));
   }
   const edgeYol = `hafta/${saglayici}/${start}`;
@@ -3633,6 +3823,10 @@ async function handleWeek(env, url, ctx, erisim = null) {
   );
   const now12h = Math.floor(now / 300) * 300 - 143 * 300;
   const fiveAlt = Math.min(now12h, Math.max(sorguAlt, now - 8 * 86400));
+  const fiveUst = Math.max(end, now + 3600);
+  const haricRows = await haricGetir(env, now);
+  const hk = haricSqlKosul(haricRows, "u");
+  const sglModelKosul = saglayiciModelSql(saglayici, "u");
 
   const [devices, railGecmis, railSimdiki, firstList, lim, hourly, recentSorgu, five, uyeler, okuma, ayar, h5rows, fableOkuma, gecmisW, fableW, kilitRows, uyeOfisMap] = await Promise.all([
     env.DB.prepare("SELECT id, label, created_at, last_seen, client_ver, os, flags, srv_flags, uye_id, hesaplar, hesap_eposta, izinli_saglayici, calisan_paket, bildirim_mod FROM devices ORDER BY created_at").all(),
@@ -3640,28 +3834,30 @@ async function handleWeek(env, url, ctx, erisim = null) {
     start === current
       ? Promise.resolve(null)
       : env.DB.prepare(
-          `SELECT ((hour - CAST(? AS INTEGER)) / CAST(? AS INTEGER)) AS w, device_id, model,
-                  SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
-             FROM usage_v WHERE hour >= ? GROUP BY w, device_id, model`
-        ).bind(baz, WEEK, railSimdikiAlt).all(),
+          `SELECT ((u.hour - CAST(? AS INTEGER)) / CAST(? AS INTEGER)) AS w, u.device_id, u.model,
+                  SUM(u.input) input, SUM(u.output) output, SUM(u.cw5m) cw5m, SUM(u.cw1h) cw1h, SUM(u.cr) cr
+             FROM usage_h u WHERE u.hour >= ?${hk.sql} GROUP BY w, u.device_id, u.model`
+        ).bind(baz, WEEK, railSimdikiAlt, ...hk.params).all(),
     ilkSaatleriGetir(env, now),
     claudeMu
       ? env.DB.prepare("SELECT pct, set_at FROM limit_log WHERE week = ?").bind(start).first()
       : env.DB.prepare("SELECT pct, set_at FROM saglayici_limit_log WHERE saglayici = ? AND week = ?").bind(saglayici, start).first(),
     env.DB.prepare(
-      `SELECT device_id, hour, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr, SUM(messages) messages, MAX(updated_at) AS max_upd
-         FROM usage_v WHERE hour >= ? AND hour < ? GROUP BY device_id, hour, model`
-    ).bind(sorguAlt, sorguUst).all(),
+      `SELECT u.device_id, u.hour, u.model, SUM(u.input) input, SUM(u.output) output, SUM(u.cw5m) cw5m, SUM(u.cw1h) cw1h, SUM(u.cr) cr, SUM(u.messages) messages, MAX(u.updated_at) AS max_upd
+         FROM usage_h u WHERE u.hour >= ? AND u.hour < ?${hk.sql} GROUP BY u.device_id, u.hour, u.model`
+    ).bind(sorguAlt, sorguUst, ...hk.params).all(),
     recentHaftaIcinde
       ? Promise.resolve(null)
       : env.DB.prepare(
-          `SELECT device_id, hour, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr, SUM(messages) messages
-             FROM usage_v WHERE hour >= ? GROUP BY device_id, hour, model`
-        ).bind(recentFrom).all(), // grafik: son 24 saat + önceki 24 saat
-    env.DB.prepare(
-      `SELECT device_id, bucket, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr, SUM(messages) messages
-         FROM usage5_v WHERE bucket >= ? GROUP BY device_id, bucket, model`
-    ).bind(fiveAlt).all(), // marjinal kota dağıtımı (8 gün) + grafik (son 6s + önceki 6s)
+          `SELECT u.device_id, u.hour, u.model, SUM(u.input) input, SUM(u.output) output, SUM(u.cw5m) cw5m, SUM(u.cw1h) cw1h, SUM(u.cr) cr, SUM(u.messages) messages
+             FROM usage_h u WHERE u.hour >= ?${hk.sql} GROUP BY u.device_id, u.hour, u.model`
+        ).bind(recentFrom, ...hk.params).all(), // grafik: son 24 saat + önceki 24 saat
+    start !== current && end <= now - 8 * 86400
+      ? Promise.resolve({ results: [] })
+      : env.DB.prepare(
+          `SELECT u.device_id, u.bucket, u.model, SUM(u.input) input, SUM(u.output) output, SUM(u.cw5m) cw5m, SUM(u.cw1h) cw1h, SUM(u.cr) cr, SUM(u.messages) messages
+             FROM usage_5m u WHERE u.bucket >= ? AND u.bucket < ?${sglModelKosul}${hk.sql} GROUP BY u.bucket, u.device_id, u.model`
+        ).bind(fiveAlt, fiveUst, ...hk.params).all(), // marjinal kota dağıtımı (8 gün) + grafik (son 6s + önceki 6s)
     env.DB.prepare("SELECT id, ad, created_at FROM uyeler ORDER BY created_at, ad").all(),
     claudeMu
       ? env.DB.prepare("SELECT okundu_at, ham FROM limit_okuma WHERE id = 1").first()
@@ -3684,7 +3880,7 @@ async function handleWeek(env, url, ctx, erisim = null) {
     claudeMu
       ? env.DB.prepare("SELECT t, ham FROM limit_gecmis WHERE t >= ? AND t < ? AND ham LIKE '%fable%' ORDER BY t LIMIT 3000").bind(start, end).all()
       : Promise.resolve({ results: [] }),
-    env.DB.prepare("SELECT saglayici, hesap_ozet, eposta, etiket, kilitlendi_at, cihaz_id FROM hesap_kilit").all(),
+    hesapKilitGetir(env, now),
     uyeOfisHaritasiGetir(env, now),
   ]);
 
@@ -4081,7 +4277,7 @@ async function handleWeek(env, url, ctx, erisim = null) {
   };
   if (haftaYanitOnbellek.size > 24) haftaYanitOnbellek.clear();
   haftaYanitOnbellek.set(onbellekAnahtari, { t: now, veri: yanitVeri });
-  await edgeJsonYaz(edgeYol, { ozetImza, veri: yanitVeri }, 55);
+  await edgeJsonYaz(edgeYol, { ozetImza, veri: yanitVeri }, 180);
   return json(haftaYanitiSuz(yanitVeri, erisim, saglayici));
 }
 
@@ -4112,7 +4308,7 @@ async function handleLimitAnaliz(env, url, ctx) {
   const imza = `${baz}:${hsBilgi.kaynak}:${saglayiciKullanimTabanOf(sistemAyar, saglayici)}`;
   const onbellekAnahtari = `${saglayici}|${havuz}|${start}|${imza}`;
   const bellek = limitAnalizOnbellek.get(onbellekAnahtari);
-  if (bellek && now - bellek.t < 55) {
+  if (bellek && now - bellek.t < 180) {
     return json({ ...bellek.veri, now });
   }
   const edgeYol = `limit-analiz/${saglayici}-${havuz}/${start}`;
@@ -4125,6 +4321,9 @@ async function handleLimitAnaliz(env, url, ctx) {
   const saatlikSorguAlt = havuz === "3p" && start === current
     ? Math.min(start, Math.floor((now - WEEK - 3600) / 3600) * 3600)
     : Math.floor(etkinAlt / 3600) * 3600;
+  const haricRows = await haricGetir(env, now);
+  const hk = haricSqlKosul(haricRows, "u");
+  const sglModelKosul = saglayiciModelSql(saglayici, "u");
   const [gecmis, ayar, saatlik, fiveAnaliz, devices, railGecmis, railSimdiki, firstList, uyeOfisMap] = await Promise.all([
     claudeMu
       ? env.DB.prepare("SELECT device_id, t, w_pct, w_reset, ham FROM limit_gecmis WHERE t >= ? AND t < ? AND w_pct IS NOT NULL ORDER BY t LIMIT 5000").bind(start, end).all()
@@ -4135,22 +4334,22 @@ async function handleLimitAnaliz(env, url, ctx) {
       ? env.DB.prepare("SELECT limit_taban_t FROM hafta_ayar WHERE week = ?").bind(start).first()
       : Promise.resolve(null),
     env.DB.prepare(
-      `SELECT device_id, hour, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
-         FROM usage_v WHERE hour >= ? AND hour < ? GROUP BY device_id, hour, model`
-    ).bind(saatlikSorguAlt, end).all(),
+      `SELECT u.device_id, u.hour, u.model, SUM(u.input) input, SUM(u.output) output, SUM(u.cw5m) cw5m, SUM(u.cw1h) cw1h, SUM(u.cr) cr
+         FROM usage_h u WHERE u.hour >= ? AND u.hour < ?${sglModelKosul}${hk.sql} GROUP BY u.device_id, u.hour, u.model`
+    ).bind(saatlikSorguAlt, end, ...hk.params).all(),
     env.DB.prepare(
-      `SELECT device_id, bucket, model, SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
-         FROM usage5_v WHERE bucket >= ? AND bucket < ? GROUP BY device_id, bucket, model`
-    ).bind(Math.max(saatlikSorguAlt, Math.floor(now / 300) * 300 - 143 * 300), end).all().catch(() => ({ results: [] })),
+      `SELECT u.device_id, u.bucket, u.model, SUM(u.input) input, SUM(u.output) output, SUM(u.cw5m) cw5m, SUM(u.cw1h) cw1h, SUM(u.cr) cr
+         FROM usage_5m u WHERE u.bucket >= ? AND u.bucket < ?${sglModelKosul}${hk.sql} GROUP BY u.bucket, u.device_id, u.model`
+    ).bind(Math.max(saatlikSorguAlt, Math.floor(now / 300) * 300 - 143 * 300), end, ...hk.params).all().catch(() => ({ results: [] })),
     env.DB.prepare("SELECT id, label, uye_id, izinli_saglayici, srv_flags FROM devices").all(),
     railGecmisGetir(env, baz, Math.min(railFrom, start), current, now),
     start === current
       ? Promise.resolve(null)
       : env.DB.prepare(
-          `SELECT ((hour - CAST(? AS INTEGER)) / CAST(? AS INTEGER)) AS w, device_id, model,
-                  SUM(input) input, SUM(output) output, SUM(cw5m) cw5m, SUM(cw1h) cw1h, SUM(cr) cr
-             FROM usage_v WHERE hour >= ? GROUP BY w, device_id, model`
-        ).bind(baz, WEEK, railSimdikiAlt).all(),
+          `SELECT ((u.hour - CAST(? AS INTEGER)) / CAST(? AS INTEGER)) AS w, u.device_id, u.model,
+                  SUM(u.input) input, SUM(u.output) output, SUM(u.cw5m) cw5m, SUM(u.cw1h) cw1h, SUM(u.cr) cr
+             FROM usage_h u WHERE u.hour >= ?${sglModelKosul}${hk.sql} GROUP BY w, u.device_id, u.model`
+        ).bind(baz, WEEK, railSimdikiAlt, ...hk.params).all(),
     ilkSaatleriGetir(env, now),
     uyeOfisHaritasiGetir(env, now),
   ]);
@@ -4228,12 +4427,13 @@ async function handleLimitAnaliz(env, url, ctx) {
   for (const r of saatlikKaynak) {
     if (!sglOk(r) || r.hour < pencereBas || r.hour >= pencereSon) continue;
     let h = saat.get(r.hour);
-    if (!h) saat.set(r.hour, (h = { hour: r.hour, usd: 0, usd_fablesiz: 0, usd_3p: 0, tok: 0, tok_ana: 0, tok_3p: 0, input: 0, output: 0, cw: 0, cr: 0 }));
+    if (!h) saat.set(r.hour, (h = { hour: r.hour, usd: 0, usd_agirlikli: 0, usd_fablesiz: 0, usd_3p: 0, tok: 0, tok_ana: 0, tok_3p: 0, input: 0, output: 0, cw: 0, cr: 0 }));
     const c = costOf(r);
     const t = r.input + r.output + r.cw5m + r.cw1h + r.cr;
     const ucpMi = saglayici === "gemini" && gemini3pModelMi(r.model);
     const anaModelMi = saglayici === "gemini" ? !ucpMi : !/fable/i.test(r.model);
     h.usd += c;
+    h.usd_agirlikli += c * (claudeMu ? kotaAgirlikOf(r.model) : 1);
     h.tok += t;
     if (anaModelMi) {
       h.usd_fablesiz += c;
@@ -4285,7 +4485,7 @@ async function handleLimitAnaliz(env, url, ctx) {
   };
   if (limitAnalizOnbellek.size > 24) limitAnalizOnbellek.clear();
   limitAnalizOnbellek.set(onbellekAnahtari, { t: now, veri: yanitVeri });
-  await edgeJsonYaz(edgeYol, { imza, veri: yanitVeri }, 55);
+  await edgeJsonYaz(edgeYol, { imza, veri: yanitVeri }, 180);
   return json(yanitVeri);
 }
 
@@ -4800,6 +5000,8 @@ async function handleAdmin(req, env, path, url, erisim) {
     }
     await env.DB.batch(stmts);
     otoSifirlamaBellek = { t: 0, map: null };
+    kilitOnbellek = { t: 0, results: null };
+    sonGonderimVeri.clear();
     asimOnbellekTemizle();
     await onbellekSurumArttir(env);
     return json({ tamam: true });
@@ -4889,6 +5091,8 @@ async function handleAdmin(req, env, path, url, erisim) {
       }
     }
     await env.DB.batch(stmts);
+    kilitOnbellek = { t: 0, results: null };
+    sonGonderimVeri.clear();
     asimOnbellekTemizle();
     if (hesapDegisti) {
       otoSifirlamaBellek = { t: 0, map: null };
@@ -5076,11 +5280,13 @@ async function handleAdmin(req, env, path, url, erisim) {
     if (baslik.length < 1 || baslik.length > 60) return json({ hata: "Başlık 1 ile 60 karakter arasında olmalı." }, 400);
     if (metin.length < 1 || metin.length > 240) return json({ hata: "Metin 1 ile 240 karakter arasında olmalı." }, 400);
     const r = await env.DB.prepare("INSERT INTO bildirimler (baslik, metin, created_at, bitis) VALUES (?,?,?,?)").bind(baslik, metin, now, now + 7 * 86400).run();
+    bildirimOnbellek = { t: 0, results: null };
     return json({ tamam: true, id: r.meta.last_row_id });
   }
   if (path === "/api/yonetim/bildirim-sil" && req.method === "POST") {
     if (!Number.isSafeInteger(b.id) || b.id < 1) return json({ hata: "geçersiz bildirim" }, 400);
     const r = await env.DB.prepare("DELETE FROM bildirimler WHERE id = ?").bind(b.id).run();
+    bildirimOnbellek = { t: 0, results: null };
     return r.meta.changes ? json({ tamam: true }) : json({ hata: "bulunamadı" }, 404);
   }
   if (path === "/api/yonetim/haric" && req.method === "GET") {
@@ -5099,6 +5305,8 @@ async function handleAdmin(req, env, path, url, erisim) {
     await env.DB.prepare(
       "INSERT INTO haric (device_id, sid, added_at, note) VALUES (?,?,?,?) ON CONFLICT(device_id, sid) DO UPDATE SET note = excluded.note"
     ).bind(id, sid, now, not).run();
+    haricOnbellek = { t: 0, rows: null };
+    await edgeYollariSil(["haric-liste"]);
     asimOnbellekTemizle();
     return json({ tamam: true, sid: sid.slice(0, 8) });
   }
@@ -5107,6 +5315,8 @@ async function handleAdmin(req, env, path, url, erisim) {
     const sid = String(b.sid || "");
     if (!SID_RE.test(sid)) return json({ hata: "geçersiz oturum" }, 400);
     const r = await env.DB.prepare("DELETE FROM haric WHERE device_id = ? AND sid = ?").bind(id, sid).run();
+    haricOnbellek = { t: 0, rows: null };
+    await edgeYollariSil(["haric-liste"]);
     asimOnbellekTemizle();
     return r.meta.changes ? json({ tamam: true }) : json({ hata: "bulunamadı" }, 404);
   }
@@ -5145,7 +5355,8 @@ const APP_ROUTES = /^\/(kurulum|giris|sifre|pano(\/.*)?)?$/;
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
-    const p = url.pathname;
+    if (url.protocol === "https:" && url.hostname !== "localhost") edgeOrigin = url.origin;
+  const p = url.pathname;
     try {
       if ((req.method === "GET" || req.method === "HEAD") && APP_ROUTES.test(p)) {
         const secHeaders = await uygulamaGuvenlikBasliklari();
@@ -5225,6 +5436,8 @@ export default {
         const simdi = Math.floor(Date.now() / 1000);
         await env.DB.batch([
           env.DB.prepare("DELETE FROM usage_5m WHERE bucket < ?").bind(simdi - 8 * 86400),
+          env.DB.prepare("DELETE FROM saglayici_limit_gecmis WHERE t < ?").bind(simdi - 60 * 86400),
+          env.DB.prepare("DELETE FROM limit_gecmis WHERE t < ? AND device_id != ''").bind(simdi - 180 * 86400),
           env.DB.prepare("DELETE FROM pair_codes WHERE expires_at < ?").bind(simdi - 86400),
           env.DB.prepare("DELETE FROM login_fail WHERE window_start < ?").bind(simdi - 86400),
         ]).catch(() => {});

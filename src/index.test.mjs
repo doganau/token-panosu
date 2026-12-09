@@ -33,7 +33,7 @@ const MANIFEST = manifestMod.default;
 const workerMod = await import("./index.js");
 const worker = workerMod.default;
 const { paketNormalize, pakettenSaglayicilar, cihazEtkinPaket, hedeftenPaketCikar } = workerMod;
-const { dilimBirlestir, kotaPaylastir, etkinHafta } = await import("./limit.mjs");
+const { dilimBirlestir, kotaPaylastir, etkinHafta, CLAUDE_FABLE_KOTA_CARPANI } = await import("./limit.mjs");
 
 const enc = new TextEncoder();
 const hexToBytes = (h) => {
@@ -649,6 +649,8 @@ test("GET /api/sistem-guncelleme GitHub sürüm kontrolünü önbellekler ve çe
 });
 
 test("Gemini ve Claude & GPT haftalık kota havuzları /api/gonder, /api/hafta ve /api/limit-analiz uçlarında tam yalıtılır", async () => {
+  const gercekDateNow = Date.now;
+  Date.now = () => Date.parse("2026-11-25T12:00:00Z");
   const env = yeniOrtam();
   const cerez = await kurVeGirisYap(env);
   const eskiIkili = MANIFEST.ikili;
@@ -846,6 +848,7 @@ test("Gemini ve Claude & GPT haftalık kota havuzları /api/gonder, /api/hafta v
     assert.equal(s0.tok_ana, 660_000);
     assert.equal(s0.tok, 2_010_000);
   } finally {
+    Date.now = gercekDateNow;
     MANIFEST.ikili = eskiIkili;
     MANIFEST.gecmis = eskiGecmis;
   }
@@ -1835,7 +1838,7 @@ test("kotaPaylastir ve dilimBirlestir: marjinal kota paylaştırma boştaki üye
     [{ device_id: "tugba", bucket: hKucuk + 2400, model: "claude-fable-5-2", usd: 15.70 }]
   );
   assert.equal(dilimKucukArtik.length, 1, "Küçük artığın tamamı 5 dk dilimine ölçeklenmeli, saatlik sızıntı dilimi eklenmemeli");
-  assert.ok(Math.abs(dilimKucukArtik[0].usd - 15.72) < 1e-6);
+  assert.ok(Math.abs(dilimKucukArtik[0].usd - 15.72 * CLAUDE_FABLE_KOTA_CARPANI) < 1e-6);
 
   // c) 23 saatlik boşlukta (+2%, $0.95 önemsiz/dış harcama): tüm +%2 Tuğba'a yığılmaz, birikimli harcamaya dengeli dağılır
   const hHakanCalisti = g0;
@@ -3028,8 +3031,8 @@ test("aşım tablosu: yeni veri taşıyan gönderimler ASIM süresi içinde ağ�
         agir: {
           claude: say(/FROM limit_gecmis WHERE t >= \? AND t < \? AND w_pct IS NOT NULL ORDER BY t LIMIT 5000/),
           gemini: say(/FROM saglayici_limit_gecmis WHERE saglayici = \? AND t >= \? AND t < \? ORDER BY t LIMIT 5000/),
-          saatlik: say(/MAX\(updated_at\) AS max_upd\s+FROM usage_v/),
-          bes: say(/FROM usage5_v/),
+          saatlik: say(/MAX\(u\.updated_at\) AS max_upd\s+FROM usage_h u/),
+          bes: say(/FROM usage_5m u\s+WHERE u\.bucket >= \?/),
         },
       };
     };
@@ -3094,7 +3097,7 @@ test("aşım tablosu: yeni veri taşıyan gönderimler ASIM süresi içinde ağ�
     const devir = sifirlama - t0;
     assert.ok((await gonder(cihaz.A, devir - 100)).govde.asim, "devirden önce bildirim olmalı");
     const yeniHafta = await gonder(cihaz.A, devir + 100, { limit: false });
-    assert.deepEqual(yeniHafta.agir, BIR, "yeni haftada yeniden hesaplanmalı");
+    assert.deepEqual(yeniHafta.agir, { claude: 1, gemini: 1, saatlik: 0, bes: 0 }, "yeni haftada limit okuması yokken yalnızca limit tabloları denetlenmeli, usage_v/usage5_v taranmamalı");
     assert.equal(yeniHafta.govde.asim, null, "yeni haftada eski aşım bildirimi dönmemeli");
   } finally {
     Date.now = gercekDateNow;
@@ -3120,4 +3123,396 @@ test("schema_tam.sql ile taze kurulum kod içi şema göçüyle aynı tablo ve s
   const kod = yeniOrtam();
   await tetikle(kod);
   assert.deepEqual(semaOzeti(taze.DB), semaOzeti(kod.DB), "schema_tam.sql kod içi şemadan geride kalmamalı (ör. devices.hesap_gecis)");
+});
+
+test("D1 kotası koruması: gerçek origin Edge Cache, değişmeyen gönderim fast-path, agy jitter bastırma, sağlayıcı bazlı önbellek silme ve aşım erken çıkışı", async () => {
+  const eskiIkili = MANIFEST.ikili;
+  const eskiGecmis = MANIFEST.gecmis;
+  const eskiCachesDesc = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  const shaV48 = "82".repeat(32);
+  MANIFEST.ikili = {
+    surum: 48,
+    dosyalar: {
+      "darwin-arm64": { ad: "token-panosu-darwin-arm64", sha256: shaV48, boyut: 2048 },
+    },
+  };
+  MANIFEST.gecmis = {};
+
+  const edgeStore = new Map();
+  const sahteCache = {
+    async match(req) {
+      const hit = edgeStore.get(typeof req === "string" ? req : req.url);
+      return hit ? hit.clone() : undefined;
+    },
+    async put(req, res) {
+      edgeStore.set(typeof req === "string" ? req : req.url, res.clone());
+    },
+    async delete(req) {
+      return edgeStore.delete(typeof req === "string" ? req : req.url);
+    },
+  };
+  Object.defineProperty(globalThis, "caches", { configurable: true, writable: true, value: { default: sahteCache } });
+
+  try {
+    const env = yeniOrtam();
+    const cerez = await kurVeGirisYap(env);
+    const now = Math.floor(Date.now() / 1000);
+    const saat = Math.floor(now / 3600) * 3600;
+    const dilim = Math.floor((now - 300) / 300) * 300;
+    const uId = "55".repeat(8);
+    const devId = "ff".repeat(16);
+    const sec = "50".repeat(32);
+    const sidGem = "cd".repeat(8);
+
+    env.DB.sqlite.prepare("INSERT INTO uyeler (id, ad, created_at) VALUES (?,?,?)").run(uId, "KotaTest", now - 1000);
+    env.DB.sqlite
+      .prepare(
+        `INSERT INTO devices (id, label, secret, created_at, last_ts, last_seen, client_ver, os, uye_id, izinli_saglayici, calisan_paket, hesaplar, hesap_eposta, srv_flags)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(devId, "kota-mac", sec, now - 86400, now - 3600, now - 3600, 48, "Darwin", uId, "cgm", "cgm", "{}", "{}", "[]");
+
+    // 1) Edge Cache anahtarları gerçek istek origin'ini kullanmalı (.internal değil!)
+    const hCla1 = await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx);
+    assert.equal(hCla1.status, 200);
+    const cacheUrls = [...edgeStore.keys()];
+    assert.ok(cacheUrls.some((u) => u.startsWith(`${TEST_ORIGIN}/__tp_cache/v5/`)), `Gerçek origin Edge Cache anahtarı bekleniyordu: ${cacheUrls.join(", ")}`);
+    assert.equal(cacheUrls.some((u) => u.includes(".internal")), false, "Bozuk .internal origin artık kullanılmamalı");
+
+    // 2) İlk gönderim veriyi yazar ve ChatGPT limiti olmadığı için asimTablosuSaglayici("chatgpt") usage_v/usage5_v taramaz
+    const gonderBody = {
+      v: 2,
+      s: 48,
+      o: "Darwin",
+      rows: [{ h: saat, model: "agy-gemini-4-carbon", sid: sidGem, input: 50_000, output: 5_000, cw5m: 0, cw1h: 0, cr: 0, messages: 1 }],
+      m: [{ t: dilim, model: "agy-gemini-4-carbon", sid: sidGem, input: 50_000, output: 5_000, cw5m: 0, cw1h: 0, cr: 0, messages: 1 }],
+      lp: {
+        gemini: {
+          t: now - 40,
+          r: {
+            "seven_day.used_percentage": 20.0,
+            "seven_day.resets_at": now + 5 * 86400,
+            "agy_gemini.used_percentage": 20.0,
+            "agy_gemini.resets_at": now + 5 * 86400,
+          },
+        },
+      },
+    };
+    env.DB.sorgular.length = 0;
+    const s1 = await worker.fetch(
+      await gonderIstegiOlustur({ device: devId, secret: sec, ts: now - 40, clientVer: 48, target: "darwin-arm64", exeSha: shaV48, bodyObj: gonderBody }),
+      env,
+      bosCtx
+    );
+    assert.equal(s1.status, 200);
+    // ChatGPT limit okuması yokken aşım usage_h taraması çalışmamalı (gemini limitli olduğu için yalnızca gemini tarar)
+    const usageVSorgular1 = env.DB.sorgular.filter((s) => /MAX\(u\.updated_at\) AS max_upd\s+FROM usage_h u/i.test(s));
+    assert.equal(usageVSorgular1.length, 1, `Yalnızca aktif limitli gemini aşım usage_h taramalıydı: ${usageVSorgular1.length}`);
+
+    // Claude /api/hafta RAM + Edge önbelleğini ısıt
+    await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx);
+
+    // 3) Aynı saat/dilim verisi + 0.1% / resets_at 12sn jitter ile 2. gönderim -> usage_h/usage_5m okunmamalı, yeni limit satırı yazılmamalı, claude önbelleği silinmemeli!
+    const jitterBody = {
+      ...gonderBody,
+      lp: {
+        gemini: {
+          t: now - 20,
+          r: {
+            "seven_day.used_percentage": 20.1,
+            "seven_day.resets_at": now + 5 * 86400 + 12,
+            "agy_gemini.used_percentage": 20.1,
+            "agy_gemini.resets_at": now + 5 * 86400 + 12,
+          },
+        },
+      },
+    };
+    env.DB.sorgular.length = 0;
+    const s2 = await worker.fetch(
+      await gonderIstegiOlustur({ device: devId, secret: sec, ts: now - 20, clientVer: 48, target: "darwin-arm64", exeSha: shaV48, bodyObj: jitterBody }),
+      env,
+      bosCtx
+    );
+    assert.equal(s2.status, 200);
+    assert.equal((await s2.json()).yazilan, 0);
+    assert.equal(env.DB.sorgular.some((s) => /FROM usage_h WHERE device_id =/i.test(s)), false, "Değişmeyen veri usage_h okumamalı");
+    assert.equal(env.DB.sorgular.some((s) => /FROM usage_5m WHERE device_id =/i.test(s)), false, "Değişmeyen dilim usage_5m okumamalı");
+    assert.equal(env.DB.sqlite.prepare("SELECT COUNT(*) AS c FROM saglayici_limit_gecmis WHERE saglayici = 'gemini'").get().c, 1, "Alt-eşik %0.1 ve 12sn reset sapması yeni satır yazmamalı");
+
+    env.DB.sorgular.length = 0;
+    const hClaKorundu = await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx);
+    assert.equal(hClaKorundu.status, 200);
+    assert.equal(env.DB.sorgular.some((s) => /FROM usage_h u/i.test(s)), false, "Gemini güncellemesi Claude /api/hafta önbelleğini bozmamalı");
+
+    // 4) Gemini'de gerçek artış (>= %0.5) geldiğinde Gemini kaydedilmeli ama Claude /api/hafta önbelleği YİNE korunmalı
+    const gercekArtisBody = {
+      v: 2,
+      s: 48,
+      o: "Darwin",
+      rows: [{ h: saat, model: "agy-gemini-4-carbon", sid: sidGem, input: 75_000, output: 8_000, cw5m: 0, cw1h: 0, cr: 0, messages: 2 }],
+      m: [{ t: dilim, model: "agy-gemini-4-carbon", sid: sidGem, input: 75_000, output: 8_000, cw5m: 0, cw1h: 0, cr: 0, messages: 2 }],
+      lp: {
+        gemini: {
+          t: now - 10,
+          r: {
+            "seven_day.used_percentage": 22.0,
+            "seven_day.resets_at": now + 5 * 86400,
+            "agy_gemini.used_percentage": 22.0,
+            "agy_gemini.resets_at": now + 5 * 86400,
+          },
+        },
+      },
+    };
+    const s3 = await worker.fetch(
+      await gonderIstegiOlustur({ device: devId, secret: sec, ts: now - 10, clientVer: 48, target: "darwin-arm64", exeSha: shaV48, bodyObj: gercekArtisBody }),
+      env,
+      bosCtx
+    );
+    assert.equal(s3.status, 200);
+    assert.equal((await s3.json()).yazilan, 2);
+    assert.equal(env.DB.sqlite.prepare("SELECT COUNT(*) AS c FROM saglayici_limit_gecmis WHERE saglayici = 'gemini'").get().c, 2);
+
+    env.DB.sorgular.length = 0;
+    const hClaHalaKorundu = await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx);
+    assert.equal(hClaHalaKorundu.status, 200);
+    assert.equal(env.DB.sorgular.some((s) => /FROM usage_h u/i.test(s)), false, "Gemini veri + limit yazımı da Claude önbelleğini silmemeli");
+  } finally {
+    MANIFEST.ikili = eskiIkili;
+    MANIFEST.gecmis = eskiGecmis;
+    if (eskiCachesDesc) Object.defineProperty(globalThis, "caches", eskiCachesDesc);
+    else delete globalThis.caches;
+  }
+});
+
+test("v51 kota doğruluğu: CLI plato çapası kaymaz, Fable 2.2x kota ağırlığı ve Limit Analizi usd_agirlikli", async () => {
+  const { etkinHafta, dilimBirlestir, kotaPaylastir, CLAUDE_FABLE_KOTA_CARPANI } = await import("./limit.mjs");
+  const wr = 1796702400;
+  const bas = wr - 7 * 86400;
+  const t25App = bas + 2 * 3600;
+  const t25Cli1 = t25App + 2 * 3600;
+  const t25Cli2 = t25App + 4 * 3600;
+  const t26App = t25Cli2 + 1800; // 30 dk sonra App gerçek +1% artışı okur
+
+  // 1) CLI'ın 4 saat boyunca %25 tekrarlaması plato çapasını ileri kaydırmamalı; Deniz'in o 4 saatteki harcaması korunmalı
+  const eCliPlat = etkinHafta(
+    [
+      { device_id: "tugba", t: t25App, w_pct: 25, w_reset: wr, ham: JSON.stringify({ kaynak_app: 1 }) },
+      { device_id: "deniz", t: t25Cli1, w_pct: 25, w_reset: wr, ham: JSON.stringify({ kaynak_app: 0 }) },
+      { device_id: "deniz", t: t25Cli2, w_pct: 25, w_reset: wr, ham: JSON.stringify({ kaynak_app: 0 }) },
+      { device_id: "tugba", t: t26App, w_pct: 26, w_reset: wr, ham: JSON.stringify({ kaynak_app: 1 }) },
+    ],
+    bas,
+    true
+  );
+  assert.deepEqual(
+    eCliPlat.seri,
+    [
+      { t: t25App, pct: 25 },
+      { t: t26App, pct: 26 },
+    ],
+    "Bayat/eksik CLI tekrarı plato çapasını t25Cli2'ye kaydırmamalı"
+  );
+  const dilimPlat = dilimBirlestir(
+    [],
+    [
+      { device_id: "tugba", bucket: bas + 3600, model: "claude-opus-5-5", usd: 100 },
+      { device_id: "deniz", bucket: t25App + 3600, model: "claude-opus-5-5", usd: 20 },
+      { device_id: "hakan", bucket: t25Cli2 + 600, model: "claude-opus-5-5", usd: 20 },
+    ]
+  );
+  const rPlat = kotaPaylastir({ seri: eCliPlat.seri, pct: 26, setAt: t26App, bas, son: t26App, dilimler: dilimPlat });
+  assert.ok(Math.abs((rPlat.byDevice.deniz || 0) - 0.5) < 1e-6, `Deniz +1% adımının yarısını (0.5%) almalı: ${rPlat.byDevice.deniz}`);
+  assert.ok(Math.abs((rPlat.byDevice.hakan || 0) - 0.5) < 1e-6, `Hakan +1% adımının yarısını (0.5%) almalı: ${rPlat.byDevice.hakan}`);
+
+  // 2) Çakışan saatte Fable ($20) vs Opus ($20): Fable 2.2x ağırlıkla 2.2 / 3.2 = %68.75 pay almalı
+  const tBas = bas + 3600;
+  const tSon = tBas + 3600;
+  const dilimCakis = dilimBirlestir(
+    [
+      { device_id: "hakan", hour: tBas, model: "claude-fable-5-2", usd: 20, max_upd: tSon },
+      { device_id: "tugba", hour: tBas, model: "claude-opus-5-5", usd: 20, max_upd: tSon },
+    ],
+    []
+  );
+  const rCakis = kotaPaylastir({ seri: [{ t: tSon, pct: 10 }], pct: 10, setAt: tSon, bas: tBas, son: tSon, dilimler: dilimCakis });
+  const beklenenHakan = 10 * (CLAUDE_FABLE_KOTA_CARPANI / (CLAUDE_FABLE_KOTA_CARPANI + 1));
+  const beklenenTugba = 10 * (1 / (CLAUDE_FABLE_KOTA_CARPANI + 1));
+  assert.ok(Math.abs(rCakis.byDevice.hakan - beklenenHakan) < 1e-6, `Fable ağırlıklı Hakan payı ${beklenenHakan} olmalı: ${rCakis.byDevice.hakan}`);
+  assert.ok(Math.abs(rCakis.byDevice.tugba - beklenenTugba) < 1e-6, `Opus Tuğba payı ${beklenenTugba} olmalı: ${rCakis.byDevice.tugba}`);
+
+  // 3) /api/limit-analiz?saglayici=claude: ham usd resmî fiyat kalırken usd_agirlikli Fable'ı 2.2x ağırlıklandırır
+  const env = yeniOrtam();
+  const cerez = await kurVeGirisYap(env);
+  const now = Math.floor(Date.now() / 1000);
+  const saat = Math.floor(now / 3600) * 3600 - 3600;
+  const devId = "a1".repeat(16);
+  env.DB.sqlite
+    .prepare("INSERT INTO devices (id, label, secret, created_at, last_seen, client_ver, os) VALUES (?, 'test', ?, ?, ?, 51, 'Darwin')")
+    .run(devId, "11".repeat(32), now - 3600, now);
+  env.DB.sqlite
+    .prepare("INSERT INTO usage_h (device_id, hour, model, sid, input, output, cw5m, cw1h, cr, messages, updated_at) VALUES (?, ?, 'claude-fable-5-2', 's1', 1000000, 0, 0, 0, 0, 1, ?)")
+    .run(devId, saat, now); // $8 API
+  env.DB.sqlite
+    .prepare("INSERT INTO usage_h (device_id, hour, model, sid, input, output, cw5m, cw1h, cr, messages, updated_at) VALUES (?, ?, 'claude-opus-5-5', 's2', 1000000, 0, 0, 0, 0, 1, ?)")
+    .run(devId, saat, now); // $4 API
+  const res = await worker.fetch(new Request(`${TEST_ORIGIN}/api/limit-analiz?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx);
+  assert.equal(res.status, 200);
+  const analiz = await res.json();
+  const s = analiz.saatlik.find((x) => x.hour === saat);
+  assert.ok(s, "saatlik satır bulunmalı");
+  assert.ok(Math.abs(s.usd - 12) < 1e-6, `Ham API toplamı $12 kalmalı: ${s.usd}`);
+  assert.ok(Math.abs(s.usd_agirlikli - (8 * CLAUDE_FABLE_KOTA_CARPANI + 4)) < 1e-6, `Kota ağırlıklı toplam 8*2.2+4=21.6 olmalı: ${s.usd_agirlikli}`);
+});
+
+test("v51 D1 kalkanı: usage_5m indeks taraması (SCAN yok), haric doğrudan filtre, Edge Cache ingest-imza ve 2-saat artımlı denetim", async () => {
+  const eskiCachesDesc = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  const edgeStore = new Map();
+  const sahteCache = {
+    async match(req) {
+      const hit = edgeStore.get(typeof req === "string" ? req : req.url);
+      return hit ? hit.clone() : undefined;
+    },
+    async put(req, res) {
+      edgeStore.set(typeof req === "string" ? req : req.url, res.clone());
+    },
+    async delete(req) {
+      return edgeStore.delete(typeof req === "string" ? req : req.url);
+    },
+  };
+  Object.defineProperty(globalThis, "caches", { configurable: true, writable: true, value: { default: sahteCache } });
+  const eskiIkili = MANIFEST.ikili;
+  const eskiGecmis = MANIFEST.gecmis;
+  try {
+    const shaV51 = "cc".repeat(32);
+    MANIFEST.ikili = { surum: 51, dosyalar: { "darwin-arm64": { ad: "token-panosu-darwin-arm64", sha256: shaV51, boyut: 1024 } } };
+    MANIFEST.gecmis = {};
+
+    const env = yeniOrtam();
+    const cerez = await kurVeGirisYap(env);
+    const now = Math.floor(Date.now() / 1000);
+    const saatSimdi = Math.floor(now / 3600) * 3600;
+    const saatEski = saatSimdi - 2 * 86400; // 2 gün önce
+    const dilim = Math.floor(now / 300) * 300 - 300;
+
+    // 1) EXPLAIN QUERY PLAN: usage_5m aralık+grup sorgusu tam tablo taraması (SCAN) yerine indeks araması (SEARCH) yapmalı
+    const plan = env.DB.sqlite
+      .prepare("EXPLAIN QUERY PLAN SELECT u.device_id, u.bucket, u.model, SUM(u.input) FROM usage_5m u WHERE u.bucket >= ? AND u.bucket < ? GROUP BY u.bucket, u.device_id, u.model")
+      .all(dilim - 3600, dilim + 3600)
+      .map((r) => r.detail)
+      .join(" | ");
+    assert.ok(/SEARCH u USING INDEX usage_5m_bucket_dev_model/i.test(plan), `usage_5m indeks araması kullanmalı: ${plan}`);
+    assert.ok(!/\bSCAN\b/i.test(plan), `usage_5m tam tablo taraması yapmamalı: ${plan}`);
+
+    // 2) Cihaz ekle + hariç tutulan oturum ekle + /api/hafta'da NOT EXISTS olmadan doğru hariç tutmayı doğrula
+    const devId = "b2".repeat(16);
+    const sec = "66".repeat(32);
+    const sidNormal = "11".repeat(8);
+    const sidHaric = "22".repeat(8);
+    env.DB.sqlite
+      .prepare("INSERT INTO devices (id, label, secret, created_at, last_seen, client_ver, os) VALUES (?, 'mac-v51', ?, ?, ?, 51, 'Darwin')")
+      .run(devId, sec, now - 7200, now - 60);
+    env.DB.sqlite
+      .prepare("INSERT INTO haric (device_id, sid, added_at, note) VALUES (?, ?, ?, 'test')")
+      .run(devId, sidHaric, now - 3600);
+
+    const ilkBody = {
+      v: 2,
+      s: 51,
+      o: "Darwin",
+      rows: [
+        { h: saatEski, model: "claude-opus-5-5", sid: sidNormal, input: 100_000, output: 10_000, cw5m: 0, cw1h: 0, cr: 0, messages: 1 },
+        { h: saatSimdi, model: "claude-opus-5-5", sid: sidNormal, input: 50_000, output: 5_000, cw5m: 0, cw1h: 0, cr: 0, messages: 1 },
+        { h: saatSimdi, model: "claude-opus-5-5", sid: sidHaric, input: 900_000, output: 90_000, cw5m: 0, cw1h: 0, cr: 0, messages: 1 },
+      ],
+      m: [{ t: dilim, model: "claude-opus-5-5", sid: sidNormal, input: 50_000, output: 5_000, cw5m: 0, cw1h: 0, cr: 0, messages: 1 }],
+    };
+    const r1 = await worker.fetch(
+      await gonderIstegiOlustur({ device: devId, secret: sec, ts: now - 40, clientVer: 51, target: "darwin-arm64", exeSha: shaV51, bodyObj: ilkBody }),
+      env,
+      bosCtx
+    );
+    assert.equal(r1.status, 200);
+
+    env.DB.sorgular.length = 0;
+    const wRes = await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx);
+    assert.equal(wRes.status, 200);
+    const wData = await wRes.json();
+    const toplamIn = (wData.hourly || []).filter((x) => x.device_id === devId).reduce((a, x) => a + x.input, 0);
+    assert.ok(toplamIn <= 150_000 && toplamIn >= 50_000, `Haric tutulan 900k oturumu hariç bırakılmalı, gelen input: ${toplamIn}`);
+    assert.equal(
+      env.DB.sorgular.some((s) => /FROM usage_v\b|FROM usage5_v\b|NOT EXISTS \(SELECT 1 FROM haric/i.test(s)),
+      false,
+      "Küçük haric tablosunda satır başı NOT EXISTS alt-sorgusu çalışmamalı"
+    );
+
+    // 3) Soğuk isolate (RAM önbelleği sıfırlanır) aynı veriyle tekrar gönderim -> Edge Cache ingest-imza yakalamalı, 0 usage_h/usage_5m okuması!
+    env.DB.__testKimlik = Symbol("v51-soguk-isolate-1");
+    env.DB.sorgular.length = 0;
+    const r2 = await worker.fetch(
+      await gonderIstegiOlustur({ device: devId, secret: sec, ts: now - 30, clientVer: 51, target: "darwin-arm64", exeSha: shaV51, bodyObj: ilkBody }),
+      env,
+      bosCtx
+    );
+    assert.equal(r2.status, 200);
+    assert.equal((await r2.json()).yazilan, 0);
+    assert.equal(env.DB.sorgular.some((s) => /SELECT .* FROM usage_h WHERE device_id =/i.test(s)), false, "Soğuk isolate Edge Cache ingest-imza sayesinde usage_h okumamalı");
+    assert.equal(env.DB.sorgular.some((s) => /SELECT .* FROM usage_5m WHERE device_id =/i.test(s)), false, "Soğuk isolate Edge Cache ingest-imza sayesinde usage_5m okumamalı");
+
+    // 4) Yalnızca son saat değiştiğinde (2 gün önceki saat aynı) -> prevH sorgusu 192 saat yerine yalnızca son 2 saati (sonIkiSaat) okumalı!
+    const sonSaatDegistiBody = {
+      ...ilkBody,
+      rows: [
+        ilkBody.rows[0], // 2 gün önce (değişmedi)
+        { h: saatSimdi, model: "claude-opus-5-5", sid: sidNormal, input: 80_000, output: 8_000, cw5m: 0, cw1h: 0, cr: 0, messages: 2 },
+        ilkBody.rows[2],
+      ],
+    };
+    let okunanPrevHAlt = null;
+    const eskiPrepare = env.DB.prepare.bind(env.DB);
+    env.DB.prepare = (sql) => {
+      const stmt = eskiPrepare(sql);
+      if (/SELECT hour, model, sid, input, output, cw5m, cw1h, cr, messages FROM usage_h WHERE device_id = \? AND hour >= \?/i.test(sql)) {
+        const eskiBind = stmt.bind.bind(stmt);
+        stmt.bind = (...args) => {
+          okunanPrevHAlt = args[1];
+          return eskiBind(...args);
+        };
+      }
+      return stmt;
+    };
+    const r3 = await worker.fetch(
+      await gonderIstegiOlustur({ device: devId, secret: sec, ts: now - 20, clientVer: 51, target: "darwin-arm64", exeSha: shaV51, bodyObj: sonSaatDegistiBody }),
+      env,
+      bosCtx
+    );
+    assert.equal(r3.status, 200);
+    assert.equal(okunanPrevHAlt, saatSimdi - 3600, `Yalnızca son 2 saat okunmalıydı (${saatSimdi - 3600}), okunan: ${okunanPrevHAlt}`);
+
+    // 5) 2 gün önceki saat küçültülürse (sohbet kırpma) eskiSaatImza uyuşmaz -> tam 192 saat okunur ve eski yüksek değer korunur!
+    okunanPrevHAlt = null;
+    const eskiSaatKuculduBody = {
+      ...sonSaatDegistiBody,
+      rows: [
+        { h: saatEski, model: "claude-opus-5-5", sid: sidNormal, input: 10_000, output: 1_000, cw5m: 0, cw1h: 0, cr: 0, messages: 1 },
+        sonSaatDegistiBody.rows[1],
+        sonSaatDegistiBody.rows[2],
+      ],
+    };
+    const r4 = await worker.fetch(
+      await gonderIstegiOlustur({ device: devId, secret: sec, ts: now - 10, clientVer: 51, target: "darwin-arm64", exeSha: shaV51, bodyObj: eskiSaatKuculduBody }),
+      env,
+      bosCtx
+    );
+    assert.equal(r4.status, 200);
+    assert.ok(okunanPrevHAlt <= saatEski, `Eski saat değişince tam pencere denetimine düşmeliydi, okunan: ${okunanPrevHAlt}`);
+    const korunanEski = env.DB.sqlite
+      .prepare("SELECT input FROM usage_h WHERE device_id = ? AND hour = ? AND sid = ?")
+      .get(devId, saatEski, sidNormal);
+    assert.equal(korunanEski.input, 100_000, "Eski saatteki 100k token monotonik olarak korunmalı");
+  } finally {
+    MANIFEST.ikili = eskiIkili;
+    MANIFEST.gecmis = eskiGecmis;
+    if (eskiCachesDesc) Object.defineProperty(globalThis, "caches", eskiCachesDesc);
+    else delete globalThis.caches;
+  }
 });

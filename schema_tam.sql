@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS "usage_h" (
 );
 CREATE INDEX IF NOT EXISTS devices_uye ON devices(uye_id);
 CREATE INDEX IF NOT EXISTS usage_5m_bucket ON usage_5m(bucket);
+CREATE INDEX IF NOT EXISTS usage_5m_bucket_dev_model ON usage_5m(bucket, device_id, model);
 CREATE INDEX IF NOT EXISTS usage_h_hour ON usage_h(hour);
 CREATE INDEX IF NOT EXISTS usage_h_model_hour ON usage_h(model, hour);
 CREATE INDEX IF NOT EXISTS usage_h_manuel ON usage_h(hour DESC) WHERE sid LIKE 'manuel:%';

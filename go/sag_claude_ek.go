@@ -714,6 +714,9 @@ func claudeOzelAltKomut(arg string) bool {
 	case durumAnahtar:
 		durumSatiri()
 		return true
+	case kancaLimitAnahtar:
+		kancaLimitKomutu()
+		return true
 	case uyariAnahtar:
 		uyariKomutu()
 		return true

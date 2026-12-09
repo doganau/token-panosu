@@ -48,7 +48,7 @@ func TestAgyModelAd(t *testing.T) {
 func TestAgyDokumOkumaVeEkleme(t *testing.T) {
 	dir := t.TempDir()
 	yol := filepath.Join(dir, "transcript.jsonl")
-	simdi := time.Now().UTC().Truncate(time.Second)
+	simdi := time.Now().UTC().Truncate(time.Hour).Add(-15 * time.Minute)
 	ts := func(d time.Duration) string { return simdi.Add(d).Format(time.RFC3339) }
 	// Kullanıcı isteminde rastgele "Model Selection ... to `sahte`." geçmesi modeli bozmamalı
 	ilk := `{"step_index":0,"type":"USER_INPUT","created_at":"` + ts(-30*time.Minute) + `","content":"<USER_SETTINGS_CHANGE>The user changed setting ` + "`Model Selection`" + ` from None to Claude Opus 5.5 (Medium). No need to comment.</USER_SETTINGS_CHANGE>"}` + "\n" +
@@ -442,7 +442,7 @@ func TestAgyKonusmaDbVeWalModelCozumleme(t *testing.T) {
 	t.Setenv("USERPROFILE", ev)
 	t.Setenv("GEMINI_CLI_HOME", "")
 
-	simdi := time.Now().UTC().Truncate(time.Second)
+	simdi := time.Now().UTC().Truncate(time.Hour).Add(-15 * time.Minute)
 	agyKok := filepath.Join(ev, ".gemini", "antigravity")
 	convID := "6f60e323-2a7a-42f0-be9f-be95b73617ed"
 	logDir := filepath.Join(agyKok, "brain", convID, ".system_generated", "logs")
@@ -659,7 +659,7 @@ func TestGeminiIzoleUzunBaglamVeSupheli(t *testing.T) {
 		t.Fatalf("agy-gemini-3.1-pro-preview eşiği 200000 olmalı")
 	}
 
-	simdi := time.Now().UTC().Truncate(time.Second)
+	simdi := time.Now().UTC().Truncate(time.Hour).Add(-15 * time.Minute)
 	logDir := filepath.Join(ev, ".gemini", "antigravity", "brain", "aktif-konusma", ".system_generated", "logs")
 	_ = os.MkdirAll(logDir, 0o755)
 	trYol := filepath.Join(logDir, "transcript.jsonl")

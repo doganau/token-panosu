@@ -423,12 +423,31 @@ type limitDosyasi struct {
 	R map[string]json.Number `json:"r"`
 }
 
-// Sayısal yaprakları noktalı yolla düzleştirir
+// Sayısal yaprakları (ve ISO-8601 resets_at / sayısal metin değerlerini) noktalı yolla düzleştirir
 func limitDuzlestir(on string, v any, cikti map[string]json.Number) {
 	switch x := v.(type) {
 	case json.Number:
 		if on != "" {
 			cikti[on] = x
+		}
+	case string:
+		if on == "" {
+			return
+		}
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return
+		}
+		if strings.HasSuffix(on, ".resets_at") || on == "resets_at" {
+			for _, bicim := range []string{time.RFC3339Nano, time.RFC3339} {
+				if t, err := time.Parse(bicim, s); err == nil && t.Unix() > 1_600_000_000 {
+					cikti[on] = json.Number(strconv.FormatInt(t.Unix(), 10))
+					return
+				}
+			}
+		}
+		if _, err := strconv.ParseFloat(s, 64); err == nil {
+			cikti[on] = json.Number(s)
 		}
 	case map[string]any:
 		for k, d := range x {
@@ -532,12 +551,65 @@ func hamBos(r json.RawMessage) bool {
 	return s == "" || s == "null"
 }
 
+func windowsYolTirnaksizGuvenliMi(s string) bool {
+	if s == "" || s[0] == '~' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '/' || c == ':' || c == '.' || c == '-' || c == '_' || c == '~'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// windowsKomutYolu: PowerShell ("..." arg sözdizimi hatasına düşer) ve Git Bash (ters eğik çizgiyi yer)
+// altında birlikte çalışacak Windows komut yolunu üretir. Yol boşluksuzsa ileri eğik çizgiyle tırnaksız
+// döner; boşluk varsa önce 8.3 kısa yolu dener, yine boşluk kalırsa tırnaklar.
+func windowsKomutYolu(yol string) string {
+	temiz := strings.ReplaceAll(yol, `\`, "/")
+	if windowsYolTirnaksizGuvenliMi(temiz) {
+		return temiz
+	}
+	if kisa := windowsKisaYol(yol); kisa != "" && kisa != yol {
+		kisaTemiz := strings.ReplaceAll(kisa, `\`, "/")
+		if windowsYolTirnaksizGuvenliMi(kisaTemiz) {
+			return kisaTemiz
+		}
+	}
+	return `"` + strings.ReplaceAll(temiz, `"`, `\"`) + `"`
+}
+
+// windowsWslYolunaCevir: C:\Users\hakan\... -> /mnt/c/Users/hakan/... (WSL içinden Windows .exe çağırmak için)
+func windowsWslYolunaCevir(yol string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(yol), `\`, "/")
+	if len(s) < 3 || s[1] != ':' || s[2] != '/' {
+		return ""
+	}
+	surucu := s[0]
+	if surucu >= 'A' && surucu <= 'Z' {
+		surucu = surucu - 'A' + 'a'
+	}
+	if surucu < 'a' || surucu > 'z' {
+		return ""
+	}
+	return "/mnt/" + string(surucu) + s[2:]
+}
+
+func unixKomutTirnakla(yol string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(yol) + `"`
+}
+
 func komutTirnakla(yol string) string {
 	if runtime.GOOS == "windows" {
-		temiz := strings.ReplaceAll(filepath.ToSlash(yol), `"`, `\"`)
-		return `"` + temiz + `"`
+		return windowsKomutYolu(yol)
 	}
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(yol) + `"`
+	return unixKomutTirnakla(yol)
 }
 
 func ayarlarOku(yol string) (map[string]json.RawMessage, bool, error) {

@@ -69,7 +69,12 @@ tek_derle() {
     hedef_adi="$sistem-$mimari-$paket"
   fi
   ad="token-panosu-$hedef_adi"
-  bayrak="-s -w -buildid="
+  if [ "$sistem" = windows ]; then
+    ad="$ad.exe"
+    bayrak="-buildid= -H=windowsgui"
+  else
+    bayrak="-s -w -buildid="
+  fi
   if [ -n "${TOKEN_PANOSU_URL:-}" ]; then
     bayrak="$bayrak -X main.VarsayilanURL=$TOKEN_PANOSU_URL"
   fi
@@ -84,10 +89,6 @@ tek_derle() {
     if [ -n "$muhur_ek" ]; then
       bayrak="$bayrak $muhur_ek"
     fi
-  fi
-  if [ "$sistem" = windows ]; then
-    ad="$ad.exe"
-    bayrak="$bayrak -H=windowsgui"
   fi
   if [ -n "$etiketler" ]; then
     (cd go && CGO_ENABLED=0 GOOS="$sistem" GOARCH="$mimari" go build -trimpath -tags "$etiketler" -ldflags "$bayrak" -o "$cikti_tam/$ad" .)

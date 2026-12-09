@@ -27,7 +27,45 @@ var (
 	procAttachConsole    = kernel32.NewProc("AttachConsole")
 	procSetPriorityClass = kernel32.NewProc("SetPriorityClass")
 	procGetCurrentProc   = kernel32.NewProc("GetCurrentProcess")
+	procGetShortPathName = kernel32.NewProc("GetShortPathNameW")
 )
+
+// windowsKisaYol: yolda boşluk veya özel kabuk karakteri varsa 8.3 boşluksuz kısa yolu çözer;
+// böylece komut hem PowerShell hem Git Bash altında tırnaksız hatasız çalışır.
+func windowsKisaYol(yol string) string {
+	if yol == "" {
+		return yol
+	}
+	inPtr, err := syscall.UTF16PtrFromString(yol)
+	if err != nil {
+		return yol
+	}
+	buf := make([]uint16, 512)
+	r, _, _ := procGetShortPathName.Call(
+		uintptr(unsafe.Pointer(inPtr)),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+	)
+	if r == 0 {
+		return yol
+	}
+	if int(r) > len(buf) {
+		buf = make([]uint16, r+1)
+		r, _, _ = procGetShortPathName.Call(
+			uintptr(unsafe.Pointer(inPtr)),
+			uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(len(buf)),
+		)
+		if r == 0 || int(r) > len(buf) {
+			return yol
+		}
+	}
+	kisa := syscall.UTF16ToString(buf[:r])
+	if kisa == "" {
+		return yol
+	}
+	return kisa
+}
 
 type veriBlogu struct {
 	n uint32
@@ -165,6 +203,12 @@ func gorevXML(ikili, kullanici string) string {
         <Enabled>true</Enabled>
         <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
       </TimeTrigger>
+      <CalendarTrigger>
+        <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+        <Enabled>true</Enabled>
+        <Repetition><Interval>PT5M</Interval><Duration>P1D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+        <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
+      </CalendarTrigger>
       <LogonTrigger>
         <Enabled>true</Enabled>
         <Delay>PT1M</Delay>
@@ -184,17 +228,18 @@ func gorevXML(ikili, kullanici string) string {
       <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
       <AllowStartOnDemand>true</AllowStartOnDemand>
       <Enabled>true</Enabled>
-      <Hidden>true</Hidden>
+      <Hidden>false</Hidden>
       <RunOnlyIfIdle>false</RunOnlyIfIdle>
       <WakeToRun>false</WakeToRun>
       <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
       <Priority>7</Priority>
+      <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
     </Settings>
     <Actions Context="Author">
       <Exec><Command>%s</Command><Arguments>gonder --sessiz</Arguments></Exec>
     </Actions>
   </Task>
-`, time.Now().Format("2006-01-02T15:04:05"), xmlKacis(kullanici), xmlKacis(ikili))
+`, time.Now().Add(1*time.Minute).Format("2006-01-02T15:04:05"), xmlKacis(kullanici), xmlKacis(ikili))
 }
 
 // Görev Zamanlayıcı: oturum açıkken 5 dakikada bir ve her oturum açılışında; pilde de çalışır
@@ -219,8 +264,14 @@ func zamanlayiciKur(ikili string) error {
 func zamanlayiciYenile(ikili string) error {
 	c := exec.Command("schtasks", "/Query", "/TN", gorevAdi, "/XML")
 	gizliPencere(c)
-	if out, err := c.Output(); err == nil && strings.Contains(string(out), xmlKacis(ikili)) {
-		return nil
+	if out, err := c.Output(); err == nil {
+		s := string(out)
+		if strings.Contains(s, xmlKacis(ikili)) &&
+			strings.Contains(s, "<CalendarTrigger>") &&
+			strings.Contains(s, "<Hidden>false</Hidden>") &&
+			strings.Contains(s, "<Enabled>true</Enabled>") {
+			return nil
+		}
 	}
 	return zamanlayiciKur(ikili)
 }

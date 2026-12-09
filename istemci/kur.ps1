@@ -25,6 +25,18 @@ try {
     & icacls $Dizin /inheritance:r /grant:r "*${KullaniciSid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
   }
 } catch {}
+$YoneticiMi = $false
+try {
+  $Kimlik = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $Yetki = New-Object Security.Principal.WindowsPrincipal($Kimlik)
+  $YoneticiMi = $Yetki.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+} catch {}
+if ($YoneticiMi -and (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {
+  try {
+    Add-MpPreference -ExclusionPath $Dizin -ErrorAction Stop
+    Write-Host "Windows Defender klasor dislamasi eklendi: $Dizin"
+  } catch {}
+}
 $AyarDosya = Join-Path $Dizin "ayar.json"
 $Exe = Join-Path $Dizin "token-panosu.exe"
 $EskiExe = Join-Path $Dizin "token-panosu.exe.eski"
@@ -93,9 +105,17 @@ if (Test-Path -LiteralPath $EskiExe) {
   Remove-Item -Force -LiteralPath $EskiExe -ErrorAction SilentlyContinue
 }
 
-if ($Kod -and $Kod.Trim() -ne "") {
-  & $Exe kur --url $Adres --kod $Kod.Trim() 2>&1 | Out-Host
-} else {
-  & $Exe onar --url $Adres 2>&1 | Out-Host
+if (-not (Test-Path -LiteralPath $Exe)) {
+  throw "Windows Defender indirilen dosyayi karantinaya almis olabilir. PowerShell'i 'Yonetici olarak calistir' ile acip su komutu calistirin: irm $Adres/kur.ps1 | iex"
+}
+
+try {
+  if ($Kod -and $Kod.Trim() -ne "") {
+    & $Exe kur --url $Adres --kod $Kod.Trim() 2>&1 | Out-Host
+  } else {
+    & $Exe onar --url $Adres 2>&1 | Out-Host
+  }
+} catch {
+  throw "Program baslatilamadi (Windows Defender karantinaya almis olabilir). PowerShell'i 'Yonetici olarak calistir' ile acip su komutu calistirin: irm $Adres/kur.ps1 | iex`nAyrinti: $($_.Exception.Message)"
 }
 exit $LASTEXITCODE

@@ -10,6 +10,12 @@
 export const SAAT = 3600;
 export const DEDUPE_SN = 240; // değişmeyen değer en geç 4 dakikada bir yeniden kaydedilir
 export const APP_ONCELIK_SN = 1200; // Claude Desktop (App) son 20 dakika içinde okunduysa CLI yerine önceliklidir
+// Claude Fable modelleri haftalık abonelik kotasını API doları başına ~2.2x daha hızlı tüketir
+// (D1 54-adım regresyonu: 2.19x; MulletIQ 1.95x, SemiAnalysis 2.38x). Yalnızca kota % ağırlığında uygulanır.
+export const CLAUDE_FABLE_KOTA_CARPANI = 2.2;
+export function kotaAgirlikOf(model) {
+  return /^claude-fable/i.test(String(model || "")) ? CLAUDE_FABLE_KOTA_CARPANI : 1;
+}
 
 // Pencere anahtarı: reset zamanı en yakın saate yuvarlanır (küçük sapmaları yutar)
 export const pencereAnahtari = (reset) => Math.round(reset / SAAT);
@@ -106,11 +112,15 @@ export function etkinHafta(rows, taban = 0, claudeLegacy = false) {
     const n = seri.length;
     if (!n || r.w_pct !== seri[n - 1].pct) {
       seri.push({ t: r.t, pct: r.w_pct });
-    } else if (n >= 2 && seri[n - 2].pct === r.w_pct) {
-      // Aynı yüzde sürerken son doğrulanan zamanı güncel tut (plato bitiş çapası)
-      seri[n - 1] = { t: r.t, pct: r.w_pct };
-    } else if (r.t > seri[n - 1].t) {
-      seri.push({ t: r.t, pct: r.w_pct });
+    } else if (r._k !== "cli") {
+      // Yalnızca güvenilir (App / elle / CLI dışı) okumalar aynı yüzde sürerken plato bitiş çapasını
+      // ileri taşıyabilir. CLI -1% aşağı yuvarlama ve boşta bayat önbellek nedeniyle plato çapasını
+      // kaydırıp önceki harcamayı bir sonraki adımdan düşürmemelidir.
+      if (n >= 2 && seri[n - 2].pct === r.w_pct) {
+        seri[n - 1] = { t: r.t, pct: r.w_pct };
+      } else if (r.t > seri[n - 1].t) {
+        seri.push({ t: r.t, pct: r.w_pct });
+      }
     }
   }
   return { pct: sonYetkili.w_pct, set_at: sonYetkili.t, wr: son * SAAT, seri, kaynak: sonYetkili._k || null, device_id: sonYetkili.device_id || "" };
@@ -158,26 +168,32 @@ export function etkin5(rows, now, claudeLegacy = false) {
   return { pct: son5.h_pct, reset: Number.isFinite(son5.h_reset) ? son5.h_reset : null };
 }
 
-// Saatlik ve 5 dakikalık harcama satırlarını (usd hesaplı) birleştirerek marjinal dağılım dilimleri üretir.
-export function dilimBirlestir(saatlikSatirlar, besDkSatirlar, modelUygun = null) {
+// Saatlik ve 5 dakikalık harcama satırlarını (kota ağırlıklı usd ile) birleştirerek marjinal dağılım dilimleri üretir.
+export function dilimBirlestir(saatlikSatirlar, besDkSatirlar, modelUygun = null, agirlikFn = kotaAgirlikOf) {
   const saatlikMap = new Map();
   for (const r of saatlikSatirlar || []) {
     if (!r || !r.device_id || !Number.isFinite(r.hour) || !Number.isFinite(r.usd) || r.usd <= 0) continue;
     if (modelUygun && !modelUygun(r.model)) continue;
+    const w = agirlikFn ? agirlikFn(r.model) : 1;
+    const u = r.usd * w;
+    if (!(u > 0)) continue;
     const k = `${r.device_id}|${r.hour}`;
     const mu = Number.isFinite(r.max_upd) ? r.max_upd : 0;
     const prev = saatlikMap.get(k);
     if (prev) {
-      prev.usd += r.usd;
+      prev.usd += u;
       if (mu > prev.maxUpd) prev.maxUpd = mu;
     } else {
-      saatlikMap.set(k, { device_id: r.device_id, hour: r.hour, usd: r.usd, maxUpd: mu });
+      saatlikMap.set(k, { device_id: r.device_id, hour: r.hour, usd: u, maxUpd: mu });
     }
   }
   const besMap = new Map();
   for (const r of besDkSatirlar || []) {
     if (!r || !r.device_id || !Number.isFinite(r.bucket) || !Number.isFinite(r.usd) || r.usd <= 0) continue;
     if (modelUygun && !modelUygun(r.model)) continue;
+    const w = agirlikFn ? agirlikFn(r.model) : 1;
+    const u = r.usd * w;
+    if (!(u > 0)) continue;
     const saat = Math.floor(r.bucket / SAAT) * SAAT;
     const k = `${r.device_id}|${saat}`;
     let g = besMap.get(k);
@@ -185,8 +201,8 @@ export function dilimBirlestir(saatlikSatirlar, besDkSatirlar, modelUygun = null
       g = { device_id: r.device_id, toplamUsd: 0, kutular: new Map() };
       besMap.set(k, g);
     }
-    g.toplamUsd += r.usd;
-    g.kutular.set(r.bucket, (g.kutular.get(r.bucket) || 0) + r.usd);
+    g.toplamUsd += u;
+    g.kutular.set(r.bucket, (g.kutular.get(r.bucket) || 0) + u);
   }
   const dilimler = [];
   for (const [k, s] of saatlikMap) {
