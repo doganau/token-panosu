@@ -3853,3 +3853,116 @@ test("otomatik limit verisi gelen sağlayıcılarda elle yüzde değiştirme kil
   );
   assert.equal(gptKilit.status, 409);
 });
+
+test("v52 aktif birikim platosu düzeltmesi, sonArtisT bekleme bildirimi ve hafta ortası erken sıfırlama w_reset hizalaması", async () => {
+  // 1) Kısa süreli aktif birikim platosu (<= 1 sa): Hakan 01:25-01:35 arasında $17 harcarken %6 plato sürer,
+  //    01:38'de Deniz $3 harcayıp %7'ye çıkarınca +%1 artışın büyük payı Hakan'da kalmalı (silinmemeli!).
+  const bas = 1796939465;
+  const t6a = bas + 1800; // 6% ilk okuma
+  const t6b = bas + 2400; // 10 dk sonra hâlâ 6% (aktif birikim platosu)
+  const t7 = bas + 2700;  // 5 dk sonra 7% (+1% artış)
+  const dilimlerAktif = [
+    { device_id: "deniz", t: bas + 300, sure: 300, usd: 90 },
+    { device_id: "hakan", t: t6a + 60, sure: 300, usd: 17 },  // plato sırasında aktif birikim!
+    { device_id: "deniz", t: t6b, sure: 300, usd: 3 },        // plato sonrası küçük tetikleme (tamamı [t6b, t7] içinde)
+  ];
+  const rAktif6 = kotaPaylastir({
+    seri: [{ t: t6a, pct: 6 }, { t: t6b, pct: 6 }],
+    pct: 6,
+    setAt: t6b,
+    bas,
+    son: t6b + 120,
+    dilimler: dilimlerAktif,
+  });
+  assert.equal(rAktif6.sonArtisT, t6a, "Aktif birikim platosunda sonArtisT son gerçek yüzde artışında (t6a) kalmalı");
+
+  const rAktif7 = kotaPaylastir({
+    seri: [{ t: t6a, pct: 6 }, { t: t6b, pct: 6 }, { t: t7, pct: 7 }],
+    pct: 7,
+    setAt: t7,
+    bas,
+    son: t7,
+    dilimler: dilimlerAktif,
+  });
+  const hakanPay = rAktif7.byDevice.hakan || 0;
+  const denizPay = rAktif7.byDevice.deniz || 0;
+  assert.ok(Math.abs(hakanPay - 0.85) < 0.02, `Plato sırasında $17 harcayan Hakan +%0,85 almalıydı, gelen: ${hakanPay}`);
+  assert.ok(Math.abs(denizPay - 6.15) < 0.02, `Deniz 6 + 0,15 = 6,15 olmalıydı, gelen: ${denizPay}`);
+
+  // 2) Kısa plato sonrası çoklu (+2%) artışta platonun payı en fazla %0,99 ile sınırlı kalmalı
+  const dilimlerCoklu = [
+    { device_id: "deniz", t: bas + 300, sure: 300, usd: 90 },
+    { device_id: "hakan", t: t6a + 60, sure: 300, usd: 20 },
+    { device_id: "deniz", t: t6b + 60, sure: 300, usd: 20 },
+  ];
+  const rCoklu8 = kotaPaylastir({
+    seri: [{ t: t6a, pct: 6 }, { t: t6b, pct: 6 }, { t: t7, pct: 8 }],
+    pct: 8,
+    setAt: t7,
+    bas,
+    son: t7,
+    dilimler: dilimlerCoklu,
+  });
+  assert.ok((rCoklu8.byDevice.hakan || 0) <= 0.991 && (rCoklu8.byDevice.hakan || 0) >= 0.95, `Çoklu artışta plato katkısı %0,99'u aşmamalı, gelen: ${rCoklu8.byDevice.hakan}`);
+
+  // 3) Uzun boş beklemede (> 1 saat) plato çapası korunur: boştaki kişi sonraki +1% artıştan %0 alır
+  const t7Uzak = t6b + 5400; // 1,5 saat sonra
+  const dilimlerUzak = [
+    { device_id: "deniz", t: bas + 300, sure: 300, usd: 90 },
+    { device_id: "hakan", t: t6a + 60, sure: 300, usd: 17 },
+    { device_id: "deniz", t: t6b + 5100, sure: 300, usd: 25 },
+  ];
+  const rUzak = kotaPaylastir({
+    seri: [{ t: t6a, pct: 6 }, { t: t6b, pct: 6 }, { t: t7Uzak, pct: 7 }],
+    pct: 7,
+    setAt: t7Uzak,
+    bas,
+    son: t7Uzak,
+    dilimler: dilimlerUzak,
+  });
+  assert.equal(rUzak.byDevice.hakan || 0, 0, "1 saatten uzun boş beklemede eski plato harcaması sonraki artışa karışmamalı");
+
+  // 4) Sabit haftaMod='elle' etkinken App'in hafta ortası erken sıfırlamadan tahmin ettiği yanlış w_reset (> end + 2s),
+  //    CLI cihazının gerçek w_reset okumasını dışlamamalı!
+  const env = yeniOrtam();
+  const cerez = await kurVeGirisYap(env);
+  const now = Math.floor(Date.now() / 1000);
+  const devApp = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5";
+  const devCli = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6";
+  env.DB.sqlite
+    .prepare("INSERT INTO devices (id, label, secret, created_at, client_ver, izinli_saglayici) VALUES (?,?,?,?,?,?), (?,?,?,?,?,?)")
+    .run(devApp, "hakan-app", "11".repeat(32), now - 7200, 52, "c", devCli, "tugba-cli", "22".repeat(32), now - 7200, 52, "c");
+
+  // Claude haftalık başlangıcını elle sabitle (Salı 07:00)
+  const ayarRes = await worker.fetch(
+    new Request(`${TEST_ORIGIN}/api/yonetim/ayarlar`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: TEST_ORIGIN, cookie: cerez },
+      body: JSON.stringify({ saglayici: "claude", haftaMod: "elle", haftaGun: 2, haftaSaat: 7 }),
+    }),
+    env,
+    bosCtx
+  );
+  assert.equal(ayarRes.status, 200);
+  const hIlk = await (
+    await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx)
+  ).json();
+  const haftaBitis = hIlk.end;
+
+  // App cihazı 30 dk önce yanlış/ileri tahmin edilmiş w_reset (haftaBitis + 3 gün) ile %7 gönderdi;
+  // CLI cihazı 2 dk önce gerçek w_reset (haftaBitis + 1 sa) ile %9 gönderdi!
+  env.DB.sqlite
+    .prepare("INSERT INTO limit_gecmis (device_id, t, w_pct, w_reset, h_pct, h_reset, ham) VALUES (?,?,?,?,?,?,?), (?,?,?,?,?,?,?)")
+    .run(
+      devApp, now - 1800, 7, haftaBitis + 3 * 86400, null, null, JSON.stringify({ kaynak_app: 1, "seven_day.used_percentage": 7 }),
+      devCli, now - 120, 9, haftaBitis + 3600, null, null, JSON.stringify({ kaynak_app: 0, "seven_day.used_percentage": 9 })
+    );
+  // Doğrudan SQLite yazımı sonrası RAM önbelleğini tazelemek için yeni isolate simüle et
+  env.DB.__testKimlik = Symbol("v52-reset-hizala");
+
+  const hSon = await (
+    await worker.fetch(new Request(`${TEST_ORIGIN}/api/hafta?saglayici=claude`, { headers: { cookie: cerez } }), env, bosCtx)
+  ).json();
+  assert.equal(hSon.limit.pct, 9, "App'in yanlış ileri w_reset tahmini CLI'ın güncel %9 okumasını dışlamamalıydı");
+  assert.deepEqual(hSon.limit.seri.map((p) => p.pct), [7, 9]);
+});

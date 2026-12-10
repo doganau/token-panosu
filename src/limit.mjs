@@ -247,34 +247,10 @@ export function kotaPaylastir({ seri = [], pct, setAt = 0, elle = false, bas = 0
     .filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.pct) && (son <= 0 || p.t <= son))
     .sort((a, b) => a.t - b.t);
 
-  const adimlar = [];
-  if (elle && duzgunSeri.length <= 1) {
-    adimlar.push({ bas, son: Math.max(bas + 1, son || setAt || bas + 1), dp: pct });
-  } else {
-    let prevPct = 0;
-    let prevT = bas;
-    for (const p of duzgunSeri) {
-      if (p.pct > prevPct + 1e-9) {
-        const b = Math.max(prevT + 1, p.t);
-        adimlar.push({ bas: prevT, son: b, dp: p.pct - prevPct });
-        prevPct = p.pct;
-        prevT = Math.max(prevT, p.t);
-      } else if (Math.abs(p.pct - prevPct) <= 1e-9 && p.t > prevT) {
-        // Aynı yüzdeyi doğrulayan son okuma plato bitişini ileri taşır; bayat düşüşler (p.pct < prevPct) asla çapayı taşımaz
-        prevT = p.t;
-      }
-    }
-    if (pct > prevPct + 1e-9) {
-      const bitis = (setAt > prevT && (son <= 0 || setAt <= son))
-        ? setAt
-        : (son > prevT ? son : prevT + 1);
-      adimlar.push({ bas: prevT, son: Math.max(prevT + 1, bitis), dp: pct - prevPct });
-    }
-  }
-
   const aralikPayi = (a, b) => {
     const map = new Map();
     let top = 0;
+    if (b <= a) return { map, top };
     for (const s of dilimler) {
       const ov = Math.max(0, Math.min(s.t + s.sure, b) - Math.max(s.t, a));
       if (ov <= 0) continue;
@@ -285,6 +261,44 @@ export function kotaPaylastir({ seri = [], pct, setAt = 0, elle = false, bas = 0
     }
     return { map, top };
   };
+
+  const adimlar = [];
+  let sonArtisT = bas;
+  let sonPlatoT = bas;
+  if (elle && duzgunSeri.length <= 1) {
+    const bitis = Math.max(bas + 1, son || setAt || bas + 1);
+    adimlar.push({ bas, son: bitis, dp: pct, platoBas: bas });
+    sonArtisT = bitis;
+    sonPlatoT = bitis;
+  } else {
+    let prevPct = 0;
+    let platoBas = bas;
+    let platoSon = bas;
+    for (const p of duzgunSeri) {
+      if (p.pct > prevPct + 1e-9) {
+        const b = Math.max(platoSon + 1, p.t);
+        adimlar.push({ bas: platoSon, son: b, dp: p.pct - prevPct, platoBas });
+        prevPct = p.pct;
+        platoBas = Math.max(platoSon, p.t);
+        platoSon = platoBas;
+        sonArtisT = platoBas;
+        sonPlatoT = platoBas;
+      } else if (Math.abs(p.pct - prevPct) <= 1e-9 && p.t > platoSon) {
+        // Aynı yüzdeyi doğrulayan son okuma plato bitişini ileri taşır; bayat düşüşler (p.pct < prevPct) asla çapayı taşımaz
+        platoSon = p.t;
+        sonPlatoT = platoSon;
+      }
+    }
+    if (pct > prevPct + 1e-9) {
+      const bitis = (setAt > platoSon && (son <= 0 || setAt <= son))
+        ? setAt
+        : (son > platoSon ? son : platoSon + 1);
+      const b = Math.max(platoSon + 1, bitis);
+      adimlar.push({ bas: platoSon, son: b, dp: pct - prevPct, platoBas });
+      sonArtisT = b;
+      sonPlatoT = b;
+    }
+  }
 
   const sonSinir = Math.max(bas + 1, son || setAt || (adimlar.length ? adimlar[adimlar.length - 1].son : bas + 1));
   const toplamTum = aralikPayi(bas, sonSinir);
@@ -305,6 +319,43 @@ export function kotaPaylastir({ seri = [], pct, setAt = 0, elle = false, bas = 0
   };
 
   for (const adim of adimlar) {
+    // Aktif birikim platosu koruması: tam sayı yüzde henüz +1% eşiğini geçmediği için
+    // kısa süreli (<= 1 saat) aynı yüzde okuması (adim.bas) geldiyse, [platoBas, adim.bas] arasındaki
+    // harcamalar bu artışın (< %1'lik) parçasıdır ve silinmemelidir.
+    // Uzun boş beklemelerde (> 1 saat) adim.bas (plato sonu) çapası korunur; boştaki kişi asla yükselmez.
+    if (adim.platoBas !== undefined && adim.bas > adim.platoBas && adim.son - adim.bas <= SAAT) {
+      const plato = aralikPayi(adim.platoBas, adim.bas);
+      if (plato.top > 1e-9) {
+        const sonAralik = aralikPayi(adim.bas, adim.son);
+        if (adim.dp <= 1 + 1e-9) {
+          const birlesik = aralikPayi(adim.platoBas, adim.son);
+          const beklenen = ortUsdBirim * adim.dp;
+          if (beklenen > 0 && birlesik.top < beklenen * 0.25) {
+            const dogrudanPay = adim.dp * (birlesik.top / beklenen);
+            ekle(birlesik.map, birlesik.top, dogrudanPay);
+            yedekDagit(adim.son, adim.dp - dogrudanPay);
+          } else {
+            ekle(birlesik.map, birlesik.top, adim.dp);
+          }
+          continue;
+        }
+        if (sonAralik.top > 1e-9) {
+          const top = plato.top + sonAralik.top;
+          const platoPay = Math.min(0.99, adim.dp * (plato.top / top));
+          ekle(plato.map, plato.top, platoPay);
+          const kalanDp = adim.dp - platoPay;
+          const beklenen = ortUsdBirim * kalanDp;
+          if (beklenen > 0 && sonAralik.top < beklenen * 0.25) {
+            const dogrudanPay = kalanDp * (sonAralik.top / beklenen);
+            ekle(sonAralik.map, sonAralik.top, dogrudanPay);
+            yedekDagit(adim.son, kalanDp - dogrudanPay);
+          } else {
+            ekle(sonAralik.map, sonAralik.top, kalanDp);
+          }
+          continue;
+        }
+      }
+    }
     let { map, top } = aralikPayi(adim.bas, adim.son);
     if (top <= 1e-9 && adim.bas > bas && adim.son - adim.bas <= 1800) {
       ({ map, top } = aralikPayi(Math.max(bas, adim.bas - 300), adim.son));
@@ -327,7 +378,8 @@ export function kotaPaylastir({ seri = [], pct, setAt = 0, elle = false, bas = 0
     const olcek = pct / dagitilanTop;
     for (const k of Object.keys(byDevice)) byDevice[k] *= olcek;
   }
-  return { pct, byDevice, kayitsizPct: 0 };
+  const olcumT = son > 0 && son - sonPlatoT > SAAT ? sonPlatoT : sonArtisT;
+  return { pct, byDevice, kayitsizPct: 0, sonArtisT: olcumT };
 }
 
 // Fable yüzdesi okumalarından (ham JSON satırları) temiz, monoton seriyi üretir.

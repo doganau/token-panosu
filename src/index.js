@@ -840,7 +840,13 @@ async function asimTablosuSaglayici(env, now, saglayici = "claude") {
     }
   }
   const gecerliLimitCihazi = (devId) => !devId || devId === "fable" || devId === "3p" || !devIds.has(devId) || ortakCihazSet.has(devId);
-  const gecmisSuz = (gecmisW.results || []).filter((r) => gecerliLimitCihazi(r.device_id));
+  const claudeElleSabit = claudeMu && haftaSifirlamaBilgisi(tamAyar, otoMap, "claude", now).kaynak === "elle";
+  const gecmisSuz = claudeElleResetHizala(
+    (gecmisW.results || []).filter((r) => gecerliLimitCihazi(r.device_id)),
+    claudeElleSabit,
+    wk,
+    wk + WEEK
+  );
   const etkinW = claudeMu
     ? etkinHafta(gecmisSuz, tabanT, true)
     : etkinHafta(gecmisSuz.filter((r) => r.t >= wk && r.w_pct !== null), tabanT, false);
@@ -984,6 +990,20 @@ function sadeBirlestir(satirlar, anahtarlar) {
     }
   }
   return [...m.values()];
+}
+
+// Hafta ortası erken sıfırlama sonrası Claude App'in geçmiş düşüşten tahmin ettiği yanlış w_reset (> end + 2 sa),
+// sabit haftalık sıfırlama (haftaMod === "elle") etkinken CLI cihazlarının gerçek w_reset'ini dışlamasın diye
+// aktif haftanın bitişine (end) hizalanır.
+function claudeElleResetHizala(rows, elleSabitMi, start, end) {
+  if (!elleSabitMi) return rows;
+  return (rows || []).map((r) => {
+    if (!r || !Number.isFinite(r.w_reset)) return r;
+    if (r.t >= start && r.t < end && r.w_reset > end + 2 * SAAT && satirKaynak(r, true) === "app") {
+      return { ...r, w_reset: end };
+    }
+    return r;
+  });
 }
 
 // Sağlayıcı/havuz için bağlı ortak cihazlardan otomatik limit verisi gelip gelmediğini kontrol eder.
@@ -4070,7 +4090,12 @@ async function handleWeek(env, url, ctx, erisim = null) {
     : saglayiciTabanOf(sistemAyar, saglayici, start);
   const tabanT = Math.max(hamTabanT, kullanimTabanT);
   const taban3p = saglayici === "gemini" ? saglayiciTabanOf(sistemAyar, "gemini_3p", start) : 0;
-  const gecmisWSuz = (gecmisW.results || []).filter((r) => gecerliLimitCihazi(r.device_id));
+  const gecmisWSuz = claudeElleResetHizala(
+    (gecmisW.results || []).filter((r) => gecerliLimitCihazi(r.device_id)),
+    claudeMu && hsBilgi.kaynak === "elle",
+    start,
+    end
+  );
   const h5Suz = (h5rows.results || []).filter((r) => gecerliLimitCihazi(r.device_id));
 
   const gecmisHaftaSatirlar = claudeMu
@@ -4432,7 +4457,12 @@ async function handleLimitAnaliz(env, url, ctx) {
   }
   const sglOk = (r) => saglayiciOf(r.model) === saglayici && (!r.device_id || ofisCihazSet.has(r.device_id));
   const gecerliLimitCihazi = (devId) => !devId || devId === "fable" || devId === "3p" || !devIds.has(devId) || ortakCihazSet.has(devId);
-  const gecmisSuz = (gecmis.results || []).filter((r) => gecerliLimitCihazi(r.device_id));
+  const gecmisSuz = claudeElleResetHizala(
+    (gecmis.results || []).filter((r) => gecerliLimitCihazi(r.device_id)),
+    claudeMu && hsBilgi.kaynak === "elle",
+    start,
+    end
+  );
 
   const taban = Math.max(
     claudeMu

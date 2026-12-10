@@ -869,3 +869,47 @@ func TestV51WindowsLimitKomutKancaVeISO(t *testing.T) {
 		t.Fatalf("uyariKaldir kullanıcının kendi Stop kancasını silmemeliydi: %s", sSon)
 	}
 }
+
+func TestV52WindowsClaudeDataAltKlasorVeResetOnceligi(t *testing.T) {
+	kok := t.TempDir()
+	eskiDizin, eskiTest := dizin, testModu
+	eskiEv := os.Getenv("HOME")
+	dizin, testModu = filepath.Join(kok, ".token-panosu"), true
+	t.Setenv("HOME", kok)
+	t.Setenv("USERPROFILE", kok)
+	defer func() {
+		dizin, testModu = eskiDizin, eskiTest
+		_ = os.Setenv("HOME", eskiEv)
+	}()
+
+	simdi := time.Now().Unix()
+	orgUUID := "63fc4f4a-6569-4fa5-8b1b-2de08c6fa811"
+
+	// 1. Windows MSIX/Store düzeni: %LOCALAPPDATA%\Claude-Data\Claude_pzs8sxrjxfjjc\plan-usage-history.json
+	pkgDir := filepath.Join(kok, "AppData", "Local", "Claude-Data", "Claude_pzs8sxrjxfjjc")
+	_ = os.MkdirAll(pkgDir, 0o700)
+	// Hafta ortası erken sıfırlama (94 -> 1) içeren geçmiş
+	gecmis := fmt.Sprintf(
+		`{"version":2,"samples":[{"t":%d,"org":%q,"u":{"sd":94}},{"t":%d,"org":%q,"u":{"sd":1}}]}`,
+		(simdi-400)*1000, orgUUID, (simdi-100)*1000, orgUUID,
+	)
+	_ = os.WriteFile(filepath.Join(pkgDir, "plan-usage-history.json"), []byte(gecmis), 0o600)
+
+	// 2. CLI limit_durum.json içindeki gerçek API seven_day.resets_at (4 gün sonra)
+	gercekReset := simdi + 4*86400
+	limitDurumYaz(simdi-3600, orgUUID, map[string]json.Number{
+		"seven_day.used_percentage": json.Number("80"),
+		"seven_day.resets_at":       json.Number(strconv.FormatInt(gercekReset, 10)),
+	})
+
+	lim, ok := limitMasaustuOku(simdi)
+	if !ok {
+		t.Fatalf("Windows Claude-Data/<paket>/plan-usage-history.json bulunamadı")
+	}
+	if string(lim.R["seven_day.used_percentage"]) != "1" {
+		t.Fatalf("beklenen yüzde 1, gelen: %+v", lim.R)
+	}
+	if got := limitResetSnOku(lim.R, "seven_day.resets_at"); got != gercekReset {
+		t.Fatalf("erken manuel sıfırlama limit_durum.json gerçek resets_at'ini ezmemeliydi: got=%d want=%d", got, gercekReset)
+	}
+}

@@ -34,6 +34,43 @@ func claudeMasaustuDizinleri() []string {
 		gorulen[g] = true
 		liste = append(liste, y)
 	}
+	altKlasorTara := func(kok string, derinlik int) {
+		atla := map[string]bool{
+			"cache": true, "code cache": true, "gpucache": true, "dawngraphitecache": true,
+			"dawncache": true, "indexeddb": true, "local storage": true, "session storage": true,
+			"network": true, "service worker": true, "blob_storage": true, "crashpad": true,
+			"shared dictionary": true, "node_modules": true, "local-agent-mode-sessions": true,
+		}
+		var gez func(string, int, *int)
+		gez = func(d string, kalan int, sayac *int) {
+			if d == "" || *sayac >= 48 || !klasorMu(d) {
+				return
+			}
+			ekle(d)
+			if kalan <= 0 {
+				return
+			}
+			girdiler, err := os.ReadDir(d)
+			if err != nil {
+				return
+			}
+			for _, g := range girdiler {
+				if *sayac >= 48 {
+					return
+				}
+				if !g.IsDir() {
+					continue
+				}
+				if atla[strings.ToLower(g.Name())] {
+					continue
+				}
+				*sayac++
+				gez(filepath.Join(d, g.Name()), kalan-1, sayac)
+			}
+		}
+		sayac := 0
+		gez(kok, derinlik, &sayac)
+	}
 	msixTara := func(paketKok string) {
 		if paketKok == "" || !klasorMu(paketKok) {
 			return
@@ -51,12 +88,16 @@ func claudeMasaustuDizinleri() []string {
 				continue
 			}
 			p := filepath.Join(paketKok, g.Name())
+			ekle(p)
 			ekle(filepath.Join(p, "LocalCache", "Roaming", "Claude"))
 			ekle(filepath.Join(p, "LocalCache", "Local", "Claude"))
 			ekle(filepath.Join(p, "LocalCache", "Roaming", "AnthropicClaude"))
 			ekle(filepath.Join(p, "LocalCache", "Local", "AnthropicClaude"))
-			ekle(filepath.Join(p, "LocalCache", "Roaming", "Claude-Data"))
+			altKlasorTara(filepath.Join(p, "LocalCache", "Roaming", "Claude-Data"), 1)
+			altKlasorTara(filepath.Join(p, "LocalCache", "Local", "Claude-Data"), 1)
+			ekle(filepath.Join(p, "LocalState"))
 			ekle(filepath.Join(p, "LocalState", "Claude"))
+			ekle(filepath.Join(p, "RoamingState"))
 			ekle(filepath.Join(p, "RoamingState", "Claude"))
 		}
 	}
@@ -67,21 +108,23 @@ func claudeMasaustuDizinleri() []string {
 	if !testModu && runtime.GOOS == "windows" {
 		if appdata := os.Getenv("APPDATA"); appdata != "" {
 			ekle(filepath.Join(appdata, "Claude"))
+			altKlasorTara(filepath.Join(appdata, "Claude-Data"), 2)
 		}
 		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
 			msixTara(filepath.Join(localApp, "Packages"))
 			ekle(filepath.Join(localApp, "Claude"))
-			ekle(filepath.Join(localApp, "Claude-Data"))
-			ekle(filepath.Join(localApp, "AnthropicClaude"))
+			altKlasorTara(filepath.Join(localApp, "Claude-Data"), 2)
+			altKlasorTara(filepath.Join(localApp, "AnthropicClaude"), 1)
 		}
 	}
 	if ev != "" {
 		ekle(filepath.Join(ev, "Library", "Application Support", "Claude"))
 		ekle(filepath.Join(ev, "AppData", "Roaming", "Claude"))
+		altKlasorTara(filepath.Join(ev, "AppData", "Roaming", "Claude-Data"), 2)
 		msixTara(filepath.Join(ev, "AppData", "Local", "Packages"))
 		ekle(filepath.Join(ev, "AppData", "Local", "Claude"))
-		ekle(filepath.Join(ev, "AppData", "Local", "Claude-Data"))
-		ekle(filepath.Join(ev, "AppData", "Local", "AnthropicClaude"))
+		altKlasorTara(filepath.Join(ev, "AppData", "Local", "Claude-Data"), 2)
+		altKlasorTara(filepath.Join(ev, "AppData", "Local", "AnthropicClaude"), 1)
 		if !testModu {
 			if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
 				ekle(filepath.Join(genislet(xdg), "Claude"))
@@ -400,19 +443,31 @@ func limitDurumOku(simdi int64) (limitDosyasi, bool) {
 	return limitDosyasi{T: k.T, R: limitSinirla(temiz)}, true
 }
 
+func limitDurumHaftalikResetOku(simdi int64, aktifOrg string) (int64, bool) {
+	k, ok := limitDurumKayitOku()
+	if !ok {
+		return 0, false
+	}
+	if simdi > 0 && simdi-k.T > 14*86400 {
+		return 0, false
+	}
+	if aktifOrg != "" && strings.TrimSpace(k.Org) != "" && !strings.EqualFold(strings.TrimSpace(k.Org), aktifOrg) {
+		return 0, false
+	}
+	if wr := limitResetSnOku(k.R, "seven_day.resets_at"); wr > 0 {
+		if r := sonrakiHaftaReset(wr, simdi); r > 0 {
+			return r, true
+		}
+	}
+	return 0, false
+}
+
 // claudeHaftalikSifirlamaOku: önce Claude Code statusLine'ın (limit_durum.json) doğrudan API'den gelen
 // kesin seven_day.resets_at zamanını, yoksa plan-usage-history.json düşüş kesişimini okur.
 func claudeHaftalikSifirlamaOku(simdi int64) (int64, bool) {
 	aktifOrg := strings.ToLower(strings.TrimSpace(claudeAktifOrgUUIDOku()))
-	if k, ok := limitDurumKayitOku(); ok {
-		if (simdi <= 0 || simdi-k.T <= 14*86400) &&
-			(aktifOrg == "" || strings.TrimSpace(k.Org) == "" || strings.EqualFold(strings.TrimSpace(k.Org), aktifOrg)) {
-			if wr := limitResetSnOku(k.R, "seven_day.resets_at"); wr > 0 {
-				if r := sonrakiHaftaReset(wr, simdi); r > 0 {
-					return r, true
-				}
-			}
-		}
+	if r, ok := limitDurumHaftalikResetOku(simdi, aktifOrg); ok {
+		return r, true
 	}
 	var enIyiT int64
 	var enIyiReset int64
@@ -481,7 +536,12 @@ func limitMasaustuOku(simdi int64) (limitDosyasi, bool) {
 		if simdi > 0 && simdi-sn > 24*3600 { // 24 saatten eskiyse atla
 			continue
 		}
-		wr, wrOk := claudeGecmisSifirlamaBul(g, sonOrg, simdi)
+		// Önce CLI API'den gelen kesin seven_day.resets_at'i kullan (hafta ortası manuel sıfırlamada
+		// plan-usage-history düşüş tahmininin haftalık sıfırlama gününü kaydırmasını önler)
+		wr, wrOk := limitDurumHaftalikResetOku(simdi, sonOrg)
+		if !wrOk || wr <= 0 {
+			wr, wrOk = claudeGecmisSifirlamaBul(g, sonOrg, simdi)
+		}
 		if (!wrOk || wr <= 0) && bilinenResetVar && bilinenReset > 0 {
 			wr, wrOk = bilinenReset, true
 		}

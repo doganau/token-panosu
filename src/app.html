@@ -4535,33 +4535,10 @@ function kotaPaylastirUI({ seri = [], pct, setAt = 0, elle = false, bas = 0, son
     .filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.pct) && (son <= 0 || p.t <= son))
     .sort((a, b) => a.t - b.t);
 
-  const adimlar = [];
-  if (elle && duzgunSeri.length <= 1) {
-    adimlar.push({ bas, son: Math.max(bas + 1, son || setAt || bas + 1), dp: pct });
-  } else {
-    let prevPct = 0;
-    let prevT = bas;
-    for (const p of duzgunSeri) {
-      if (p.pct > prevPct + 1e-9) {
-        const b = Math.max(prevT + 1, p.t);
-        adimlar.push({ bas: prevT, son: b, dp: p.pct - prevPct });
-        prevPct = p.pct;
-        prevT = Math.max(prevT, p.t);
-      } else if (Math.abs(p.pct - prevPct) <= 1e-9 && p.t > prevT) {
-        prevT = p.t;
-      }
-    }
-    if (pct > prevPct + 1e-9) {
-      const bitis = (setAt > prevT && (son <= 0 || setAt <= son))
-        ? setAt
-        : (son > prevT ? son : prevT + 1);
-      adimlar.push({ bas: prevT, son: Math.max(prevT + 1, bitis), dp: pct - prevPct });
-    }
-  }
-
   const aralikPayi = (a, b) => {
     const map = new Map();
     let top = 0;
+    if (b <= a) return { map, top };
     for (const s of dilimler) {
       const ov = Math.max(0, Math.min(s.t + s.sure, b) - Math.max(s.t, a));
       if (ov <= 0) continue;
@@ -4572,6 +4549,43 @@ function kotaPaylastirUI({ seri = [], pct, setAt = 0, elle = false, bas = 0, son
     }
     return { map, top };
   };
+
+  const adimlar = [];
+  let sonArtisT = bas;
+  let sonPlatoT = bas;
+  if (elle && duzgunSeri.length <= 1) {
+    const bitis = Math.max(bas + 1, son || setAt || bas + 1);
+    adimlar.push({ bas, son: bitis, dp: pct, platoBas: bas });
+    sonArtisT = bitis;
+    sonPlatoT = bitis;
+  } else {
+    let prevPct = 0;
+    let platoBas = bas;
+    let platoSon = bas;
+    for (const p of duzgunSeri) {
+      if (p.pct > prevPct + 1e-9) {
+        const b = Math.max(platoSon + 1, p.t);
+        adimlar.push({ bas: platoSon, son: b, dp: p.pct - prevPct, platoBas });
+        prevPct = p.pct;
+        platoBas = Math.max(platoSon, p.t);
+        platoSon = platoBas;
+        sonArtisT = platoBas;
+        sonPlatoT = platoBas;
+      } else if (Math.abs(p.pct - prevPct) <= 1e-9 && p.t > platoSon) {
+        platoSon = p.t;
+        sonPlatoT = platoSon;
+      }
+    }
+    if (pct > prevPct + 1e-9) {
+      const bitis = (setAt > platoSon && (son <= 0 || setAt <= son))
+        ? setAt
+        : (son > platoSon ? son : platoSon + 1);
+      const b = Math.max(platoSon + 1, bitis);
+      adimlar.push({ bas: platoSon, son: b, dp: pct - prevPct, platoBas });
+      sonArtisT = b;
+      sonPlatoT = b;
+    }
+  }
 
   const sonSinir = Math.max(bas + 1, son || setAt || (adimlar.length ? adimlar[adimlar.length - 1].son : bas + 1));
   const toplamTum = aralikPayi(bas, sonSinir);
@@ -4592,6 +4606,39 @@ function kotaPaylastirUI({ seri = [], pct, setAt = 0, elle = false, bas = 0, son
   };
 
   for (const adim of adimlar) {
+    if (adim.platoBas !== undefined && adim.bas > adim.platoBas && adim.son - adim.bas <= 3600) {
+      const plato = aralikPayi(adim.platoBas, adim.bas);
+      if (plato.top > 1e-9) {
+        const sonAralik = aralikPayi(adim.bas, adim.son);
+        if (adim.dp <= 1 + 1e-9) {
+          const birlesik = aralikPayi(adim.platoBas, adim.son);
+          const beklenen = ortUsdBirim * adim.dp;
+          if (beklenen > 0 && birlesik.top < beklenen * 0.25) {
+            const dogrudanPay = adim.dp * (birlesik.top / beklenen);
+            ekle(birlesik.map, birlesik.top, dogrudanPay);
+            yedekDagit(adim.son, adim.dp - dogrudanPay);
+          } else {
+            ekle(birlesik.map, birlesik.top, adim.dp);
+          }
+          continue;
+        }
+        if (sonAralik.top > 1e-9) {
+          const top = plato.top + sonAralik.top;
+          const platoPay = Math.min(0.99, adim.dp * (plato.top / top));
+          ekle(plato.map, plato.top, platoPay);
+          const kalanDp = adim.dp - platoPay;
+          const beklenen = ortUsdBirim * kalanDp;
+          if (beklenen > 0 && sonAralik.top < beklenen * 0.25) {
+            const dogrudanPay = kalanDp * (sonAralik.top / beklenen);
+            ekle(sonAralik.map, sonAralik.top, dogrudanPay);
+            yedekDagit(adim.son, kalanDp - dogrudanPay);
+          } else {
+            ekle(sonAralik.map, sonAralik.top, kalanDp);
+          }
+          continue;
+        }
+      }
+    }
     let { map, top } = aralikPayi(adim.bas, adim.son);
     if (top <= 1e-9 && adim.bas > bas && adim.son - adim.bas <= 1800) {
       ({ map, top } = aralikPayi(Math.max(bas, adim.bas - 300), adim.son));
@@ -4614,7 +4661,8 @@ function kotaPaylastirUI({ seri = [], pct, setAt = 0, elle = false, bas = 0, son
     const olcek = pct / dagitilanTop;
     for (const k of Object.keys(byDevice)) byDevice[k] *= olcek;
   }
-  return { pct, byDevice, kayitsizPct: 0 };
+  const olcumT = son > 0 && son - sonPlatoT > 3600 ? sonPlatoT : sonArtisT;
+  return { pct, byDevice, kayitsizPct: 0, sonArtisT: olcumT };
 }
 
 function fableKotaPaylastirUI({ fseri = [], bas = 0, son = 0, dilimler = [] } = {}) {
@@ -4681,11 +4729,14 @@ function grupKotaHesapla(d, groups, gun = null) {
   const cUsedByGroup = new Map();
   const fUsedByGroup = new Map();
   const fSonrasiByGroup = new Map();
+  const anaSonrasiByGroup = new Map();
   let kayitsizPct = 0;
   let cKayitsizPct = 0;
   let fPct = null;
   let fFt = null;
   let fSonrasiUsd = 0;
+  let anaSonArtisT = null;
+  let anaSonrasiUsd = 0;
 
   let fSeriKaynak = [];
   if (sgl === "claude" && L) {
@@ -4724,6 +4775,22 @@ function grupKotaHesapla(d, groups, gun = null) {
           kayitsizPct = s.kayitsizPct || 0;
           for (const g of groups) {
             usedByGroup.set(g.id, g.devs.reduce((a, dv) => a + (!ayriHesapMi(dv, sgl) ? (s.byDevice[dv.id] || 0) : 0), 0));
+          }
+          if (s.sonArtisT > bas && son > s.sonArtisT && !(L && L.elle)) {
+            anaSonArtisT = s.sonArtisT;
+            const hamDilimler = dilimBirlestirUI(d.hourly, d.kota5 || d.recent5, ortakCihazSet, modelUygun, () => 1);
+            const hamSonrasi = {};
+            for (const sl of hamDilimler) {
+              const ov = Math.max(0, Math.min(sl.t + sl.sure, son) - Math.max(sl.t, s.sonArtisT));
+              if (ov <= 0) continue;
+              const u = sl.usd * (ov / sl.sure);
+              if (u <= 0) continue;
+              hamSonrasi[sl.device_id] = (hamSonrasi[sl.device_id] || 0) + u;
+              anaSonrasiUsd += u;
+            }
+            for (const g of groups) {
+              anaSonrasiByGroup.set(g.id, g.devs.reduce((a, dv) => a + (!ayriHesapMi(dv, sgl) ? (hamSonrasi[dv.id] || 0) : 0), 0));
+            }
           }
         }
       }
@@ -4764,7 +4831,7 @@ function grupKotaHesapla(d, groups, gun = null) {
         }
       }
     }
-    return { pct, usedByGroup, kayitsizPct, agyClaudePct, cUsedByGroup, cKayitsizPct, fPct, fFt, fUsedByGroup, fSonrasiByGroup, fSonrasiUsd };
+    return { pct, usedByGroup, kayitsizPct, agyClaudePct, cUsedByGroup, cKayitsizPct, fPct, fFt, fUsedByGroup, fSonrasiByGroup, fSonrasiUsd, anaSonArtisT, anaSonrasiByGroup, anaSonrasiUsd };
   }
 
   // Örnek/demo verisi (saatlik dizi yoksa): toplam $ payıyla orantılı hesap
@@ -4805,7 +4872,7 @@ function grupKotaHesapla(d, groups, gun = null) {
       cUsedByGroup.set(g.id, agyClaudePct * (g._tmpC / tC));
     }
   }
-  return { pct, usedByGroup, kayitsizPct, agyClaudePct, cUsedByGroup, cKayitsizPct, fPct, fFt, fUsedByGroup, fSonrasiByGroup, fSonrasiUsd };
+  return { pct, usedByGroup, kayitsizPct, agyClaudePct, cUsedByGroup, cKayitsizPct, fPct, fFt, fUsedByGroup, fSonrasiByGroup, fSonrasiUsd, anaSonArtisT, anaSonrasiByGroup, anaSonrasiUsd };
 }
 
 // Limit payını aşan gruplar (bu hafta, en güncel okumaya göre):
@@ -6401,12 +6468,14 @@ function limitPanel(d, perDev, gun = null) {
       ikincilCubuk = `<span class="fbar" role="img" aria-label="${esc(g.ad)}, ${esc(tip)}" title="${esc(tip)}"><i style="width:${cBar.toFixed(2)}%" class="agy-3p${cOver ? " over" : ""}"></i></span>
         <span class="flab" aria-hidden="true">Claude &amp; GPT %${pctFmt(cUsed)} / %${pctFmt(cAllow)}${g.cHavuzUsd > 0 ? ` · ${money(g.cHavuzUsd)}` : ""}</span>`;
     }
+    const anaSonrasi = gun === null && d.start === d.current && kota.anaSonrasiByGroup ? (kota.anaSonrasiByGroup.get(g.id) || 0) : 0;
+    const anaSonrasiEk = anaSonrasi >= 1 && kota.anaSonArtisT ? ` · +${money(anaSonrasi)} yeni` : "";
     const anaDolarNotu = sgl === "gemini"
       ? (g.agyGeminiUsd > 0 ? ` · ${money(g.agyGeminiUsd)}` : "")
       : (g.ortakUsd > 0 ? ` · ${money(g.ortakUsd)}${claudeMu && g.fusd > 0 ? ` (Fable ${money(g.fusd)})` : ""}` : "");
     return `<li class="lrow"><span class="ln">${esc(g.ad)}${alt}</span>
       <span class="lmid"><span class="lbar" role="img" aria-label="${esc(g.ad)}: hakkı olan %${pctFmt(hak)} içinden %${pctFmt(used)} kullandı"><i style="width:${bar.toFixed(2)}%" class="${over ? "over" : ""}"></i></span>${ikincilCubuk}</span>
-      <span class="lv"${claudeMu ? ` title="Her kota artışı yalnızca o aralıktaki aktif harcamalar arasında paylaştırılır; Fable API dolarına göre genel haftalık kotayı Opus'tan ~2 kat hızlı tüketir"` : ""}><b class="${over ? "bad" : ""}">%${pctFmt(used)}</b><small>hakkı %${pctFmt(hak)}${anaDolarNotu}</small></span></li>`;
+      <span class="lv"${claudeMu ? ` title="Her kota artışı yalnızca o aralıktaki aktif harcamalar arasında paylaştırılır; Fable API dolarına göre genel haftalık kotayı Opus'tan ~2 kat hızlı tüketir${anaSonrasiEk && kota.anaSonArtisT ? `. +${money(anaSonrasi)} son % artışından (${hm(kota.anaSonArtisT)}) sonra yapıldı, sonraki % artışında yansır` : ""}"` : ""}><b class="${over ? "bad" : ""}">%${pctFmt(used)}</b><small>hakkı %${pctFmt(hak)}${anaDolarNotu}${anaSonrasiEk}</small></span></li>`;
   }).join("") : "";
   const otoAna = !!(L && L.oto_var);
   const oto3p = sgl === "gemini" ? !!(L && L.oto_3p_var) : true;
@@ -6503,6 +6572,9 @@ function limitPanel(d, perDev, gun = null) {
     ${rows ? `<ul class="llist" role="list">${rows}</ul>` : ""}
     ${pct === null && gun !== null && !canli ? `<p class="note">${esc(gunAdi)} sonuna kadar limit okuması yok.</p>` : ""}
     ${!herhangiCanliKotaVar && (gun === null || canli) ? `<p class="note">${bosNot}</p>` : ""}
+    ${gun === null && d.start === d.current && pct !== null && kota.anaSonrasiUsd >= 3 && kota.anaSonArtisT
+      ? `<p class="note">Son <b>%${pctFmt(pct)}</b> artışından (${esc(hm(kota.anaSonArtisT))}) sonra toplam <b>${money(kota.anaSonrasiUsd)}</b> yeni harcama yapıldı; tam sayı yüzde bir sonraki adıma geçtiğinde bu harcamalara yansır.</p>`
+      : ""}
     ${claudeMu && gun === null && d.start === d.current && official !== null && fSonrasiUsd >= 1
       ? `<p class="note" style="color:var(--warn,#b45309)">Son Fable girişinden (${esc(ago(fableFt, d.now).t.replace(/^son veri\s*/, ""))}, ${esc(hm(fableFt))}) sonra <b>${money(fSonrasiUsd)}</b> ek Fable harcandı. Önceki paylar sulandırılmadı; güncel Fable yüzdesini aşağıdan girdiğinde bu artış yalnızca sonradan kullananlara yazılır.</p>`
       : ""}
